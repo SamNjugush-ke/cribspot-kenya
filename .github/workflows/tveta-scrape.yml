@@ -1,9 +1,9 @@
 name: TVETA Full Scrape
 
 on:
-  push:
+  pull_request:
     branches:
-      - chatgpt-tveta-scrape-20260827
+      - main
   workflow_dispatch:
 
 jobs:
