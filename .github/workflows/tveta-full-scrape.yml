@@ -1,0 +1,30 @@
+name: TVETA Full Scrape
+on:
+  push:
+    branches:
+      - chatgpt-tveta-scrape-20260827b
+    paths:
+      - '.github/workflows/tveta-full-scrape.yml'
+      - 'tools/tveta_full_scrape.py'
+  workflow_dispatch:
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install requests beautifulsoup4
+      - name: Scrape TVETA
+        run: python tools/tveta_full_scrape.py
+      - name: Upload TVETA raw data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tveta-full-scrape
+          path: tveta-output/
+          if-no-files-found: error
+          retention-days: 7
