@@ -9,7 +9,7 @@ on:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,17 +17,16 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: pip install requests beautifulsoup4
-      - name: Crawl official TVETA registers
+      - name: Crawl official TVETA registers and course relationships
         env:
-          TVETA_WORKERS: '12'
-          TVETA_TIMEOUT: '35'
-          TVETA_OUT: tveta-output
-        run: python tools/tveta_full_scrape.py
+          TVETA_WORKERS: '32'
+          TVETA_OUT: tveta-fast-output
+        run: python tools/tveta_course_scrape.py
       - name: Upload crawl outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tveta-full-crawl
-          path: tveta-output/
+          name: tveta-fast-crawl
+          path: tveta-fast-output/
           if-no-files-found: error
           retention-days: 7
