@@ -67,6 +67,7 @@ const securityHeaders = [
 
 /** @type {import('next').NextConfig} */
 const baseConfig = {
+  experimental: { cpus: 1 },
   reactStrictMode: true,
   poweredByHeader: false,
   images: {

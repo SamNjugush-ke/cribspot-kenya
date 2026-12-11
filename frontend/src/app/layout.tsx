@@ -1,10 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import LayoutShell from "./layout-shell";
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 
 // D-28: Inter, self-hosted by next/font (downloaded at build time, served from this site).
-const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter" });
+const inter = localFont({ src: "./fonts/inter.woff2", weight: "100 900", display: "swap", variable: "--font-inter" });
 
 const siteUrl = "https://cribspot.co.ke";
 const siteName = "CribSpot Kenya";
