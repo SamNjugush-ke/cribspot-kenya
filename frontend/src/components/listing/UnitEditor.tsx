@@ -10,6 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { bedroomsForType, UNIT_TYPE_OPTIONS, unitErrors } from "@/lib/listingRules";
 
 type Unit = {
   id?: string;
@@ -20,12 +21,15 @@ type Unit = {
   type: string;
 };
 
+/** `errors`: server rule failures keyed `unit:<index>:<field>` (see lib/listingRules.ts serverProblems). */
 export default function UnitEditor({
   value,
   onChange,
+  errors,
 }: {
   value: Unit[];
   onChange: (v: Unit[]) => void;
+  errors?: Record<string, string> | null;
 }) {
   const [units, setUnits] = useState<Unit[]>(value || []);
 
@@ -77,72 +81,94 @@ export default function UnitEditor({
         </p>
       )}
 
-      {units.map((u, idx) => (
+      {units.map((u, idx) => {
+        const local = unitErrors(u);
+        const err = (f: "type" | "bedrooms" | "bathrooms" | "rent") => errors?.[`unit:${idx}:${f}`] || local[f];
+        const errId = (f: string) => `unit-${idx}-${f}-error`;
+        const FieldError = ({ f }: { f: "type" | "bedrooms" | "bathrooms" | "rent" }) =>
+          err(f) ? (
+            <p id={errId(f)} className="mt-1 text-xs text-red-700">
+              {err(f)}
+            </p>
+          ) : null;
+        const known = UNIT_TYPE_OPTIONS.includes(u.type);
+        return (
         <div
           key={idx}
           className="grid grid-cols-2 md:grid-cols-6 gap-2 border rounded-lg p-3"
         >
           <div>
-            <Label>Type</Label>
+            <Label htmlFor={`unit-${idx}-type`}>Type</Label>
             <Select
-              value={u.type}
-              onValueChange={(val) => update(idx, { type: val })}
+              value={known ? u.type : undefined}
+              onValueChange={(val) => update(idx, { type: val, bedrooms: bedroomsForType(val, u.bedrooms) })}
             >
-              <SelectTrigger>
+              <SelectTrigger id={`unit-${idx}-type`} aria-invalid={!!err("type")} aria-describedby={err("type") ? errId("type") : undefined}>
                 <SelectValue placeholder="Select type" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="Apartment">Apartment</SelectItem>
-                <SelectItem value="Studio/Bedsitter">Studio</SelectItem>
-                <SelectItem value="Bungalow">Bungalow</SelectItem>
-                <SelectItem value="Townhouse">Townhouse</SelectItem>                              
-                <SelectItem value="Mansion">Townhouse</SelectItem>                 
-                <SelectItem value="Hostel">Townhouse</SelectItem>                                 
-                <SelectItem value="Office">Townhouse</SelectItem>                               
-                <SelectItem value="Shop">Townhouse</SelectItem>
+                {UNIT_TYPE_OPTIONS.map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {t}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
+            <FieldError f="type" />
           </div>
 
           <div>
-            <Label>Bedrooms</Label>
+            <Label htmlFor={`unit-${idx}-bedrooms`}>Bedrooms</Label>
             <Input
+              id={`unit-${idx}-bedrooms`}
               type="number"
               min={0}
               value={u.bedrooms}
+              aria-invalid={!!err("bedrooms")}
+              aria-describedby={err("bedrooms") ? errId("bedrooms") : undefined}
               onChange={(e) =>
                 update(idx, { bedrooms: Number(e.target.value) })
               }
             />
+            <FieldError f="bedrooms" />
           </div>
 
           <div>
-            <Label>Bathrooms</Label>
+            <Label htmlFor={`unit-${idx}-bathrooms`}>Bathrooms</Label>
             <Input
+              id={`unit-${idx}-bathrooms`}
               type="number"
               min={0}
               value={u.bathrooms}
+              aria-invalid={!!err("bathrooms")}
+              aria-describedby={err("bathrooms") ? errId("bathrooms") : undefined}
               onChange={(e) =>
                 update(idx, { bathrooms: Number(e.target.value) })
               }
             />
+            <FieldError f="bathrooms" />
           </div>
 
           <div>
-            <Label>Rent (KES)</Label>
+            <Label htmlFor={`unit-${idx}-rent`}>Rent (KES)</Label>
             <Input
+              id={`unit-${idx}-rent`}
               type="number"
               min={0}
               value={u.rent}
+              aria-invalid={!!err("rent")}
+              aria-describedby={err("rent") ? errId("rent") : undefined}
               onChange={(e) =>
                 update(idx, { rent: Number(e.target.value) })
               }
             />
+            <FieldError f="rent" />
           </div>
 
           <div>
-            <Label>Available</Label>
+            <Label htmlFor={`unit-${idx}-available`}>Available</Label>
             <Input
+              id={`unit-${idx}-available`}
               type="number"
               min={0}
               value={u.available}
@@ -162,7 +188,8 @@ export default function UnitEditor({
             </button>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

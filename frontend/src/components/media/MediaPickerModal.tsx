@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { Check, Trash2, Upload } from 'lucide-react';
+import { confirmAction } from "@/lib/feedback";
 
 type MediaItem = {
   url: string;
@@ -100,7 +101,7 @@ export default function MediaPickerModal({
 
   async function handleDelete(path?: string) {
     if (!path) return;
-    if (!confirm('Delete this image?')) return;
+    if (!await confirmAction({ title: 'Delete this image?', confirmLabel: 'Delete', destructive: true })) return;
     const res = await apiDelete(`${deleteEndpoint}?path=${encodeURIComponent(path)}`);
     if (res.ok) {
       toast.success('Deleted');
@@ -157,8 +158,8 @@ export default function MediaPickerModal({
         </div>
 
         <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 max-h-[420px] overflow-auto">
-          {loading && <div className="col-span-full text-sm text-gray-500">Loading…</div>}
-          {!loading && items.length === 0 && <div className="col-span-full text-sm text-gray-500">No media found.</div>}
+          {loading && <div className="col-span-full text-sm text-[#5F6673]">Loading…</div>}
+          {!loading && items.length === 0 && <div className="col-span-full text-sm text-[#5F6673]">No media found.</div>}
 
           {items.map((it) => {
             const isSel = selected?.url === it.url;
@@ -175,7 +176,7 @@ export default function MediaPickerModal({
                 <img src={it.url} alt={it.filename || 'image'} className="w-full h-36 object-cover" />
                 <div className="p-2 text-xs">
                   <div className="truncate">{it.filename || it.url.split('/').pop()}</div>
-                  {it.size ? <div className="text-gray-500">{Math.round(it.size / 1024)} KB</div> : null}
+                  {it.size ? <div className="text-[#5F6673]">{Math.round(it.size / 1024)} KB</div> : null}
                 </div>
 
                 <div className="p-2 flex gap-2">

@@ -48,6 +48,10 @@ const BASE_ROLE_BUNDLES: Record<Role, Permission[]> = {
     Permission.MODERATE_RENTERS,
     Permission.MANAGE_LISTER_AGENT_ACCOUNTS,
     Permission.APPROVE_AGENT_PROFILES,
+    // A-49 BnB Stays
+    Permission.MODERATE_STAYS,
+    Permission.VIEW_ALL_RESERVATIONS,
+    Permission.RESOLVE_RESERVATION_DISPUTES,
   ],
 
   EDITOR: [
@@ -68,6 +72,9 @@ const BASE_ROLE_BUNDLES: Record<Role, Permission[]> = {
     Permission.VIEW_OWN_QUOTA,
     Permission.VIEW_OWN_PERFORMANCE,
     Permission.VIEW_OWN_INVOICES,
+    // A-49 (A-33): listers host stays too
+    Permission.MANAGE_OWN_STAYS,
+    Permission.MANAGE_OWN_STAY_RESERVATIONS,
   ],
 
   RENTER: [],

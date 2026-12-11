@@ -1,8 +1,12 @@
 // backend/src/controllers/message.controller.ts
 import { Request, Response } from "express";
+import { sendListingEnquiry } from "../modules/messaging/listingEnquiry.service";
 import prisma from "../utils/prisma";
 import { ConversationType, ParticipantRole, Role } from "@prisma/client";
-import { io } from "../socket/server";
+import { emitToConversation, emitToUsers } from "../socket/server";
+import { unreadByConversation, unreadTotal } from "../modules/messaging/unread";
+import { serverError } from "../lib/http/serverError";
+import { canStartDirect, NOT_ALLOWED_MESSAGE } from "../modules/messaging/messagingRules";
 
 /**
  * Communication module v2
@@ -81,29 +85,11 @@ export const listThreads = async (req: Request, res: Response) => {
       take: 100,
     });
 
-    const out = await Promise.all(
-      threads.map(async (t) => {
-        const me = await prisma.conversationParticipant.findUnique({
-          where: { conversationId_userId: { conversationId: t.id, userId } },
-          select: { lastReadAt: true },
-        });
-        const lastRead = me?.lastReadAt ?? new Date(0);
-
-        const unread = await prisma.message.count({
-          where: {
-            conversationId: t.id,
-            sentAt: { gt: lastRead },
-            senderId: { not: userId },
-          },
-        });
-
-        return { ...t, unread };
-      })
-    );
-
-    res.json(out);
+    // T-046: one aggregate query for every thread's unread count (was two queries per thread).
+    const unread = await unreadByConversation(userId, convoType);
+    res.json(threads.map((t) => ({ ...t, unread: unread.get(t.id) ?? 0 })));
   } catch (err) {
-    res.status(500).json({ message: "Failed to load threads", error: String(err) });
+    serverError(res, "Failed to load threads", err);
   }
 };
 
@@ -119,35 +105,18 @@ export const userUnreadCount = async (req: Request, res: Response) => {
     const convoType =
       type === "BROADCAST" ? ConversationType.BROADCAST : ConversationType.DIRECT;
 
-    const parts = await prisma.conversationParticipant.findMany({
-      where: {
-        userId,
-        conversation: { type: convoType },
-      },
-      select: { conversationId: true, lastReadAt: true },
-    });
-
-    let total = 0;
-    for (const p of parts) {
-      const count = await prisma.message.count({
-        where: {
-          conversationId: p.conversationId,
-          sentAt: { gt: p.lastReadAt ?? new Date(0) },
-          senderId: { not: userId },
-        },
-      });
-      total += count;
-    }
-
-    res.json({ unread: total });
+    res.json({ unread: await unreadTotal(userId, convoType) });
   } catch (err) {
-    res.status(500).json({ message: "Failed to compute unread", error: String(err) });
+    serverError(res, "Failed to compute unread", err);
   }
 };
 
+export const THREAD_PAGE = 50;
+
 /**
- * GET /api/messages/threads/:id
- * Participant-only read
+ * GET /api/messages/threads/:id?before=<messageId>&limit=<1..100>
+ * Participant-only read. W5 CF-5: the NEWEST messages (default 50), oldest first, with `hasMore`;
+ * `before` pages back through older messages (before: the oldest 200, so long threads lost their newest).
  */
 export const getThread = async (req: Request, res: Response) => {
   try {
@@ -161,6 +130,14 @@ export const getThread = async (req: Request, res: Response) => {
     });
     if (!part) return res.status(403).json({ message: "Not a participant" });
 
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || THREAD_PAGE));
+    const beforeId = typeof req.query.before === "string" ? req.query.before : undefined;
+    let before: Date | undefined;
+    if (beforeId) {
+      const anchor = await prisma.message.findFirst({ where: { id: beforeId, conversationId: id }, select: { sentAt: true } });
+      if (!anchor) return res.status(400).json({ message: "Unknown message." });
+      before = anchor.sentAt;
+    }
     const convo = await prisma.conversation.findUnique({
       where: { id },
       include: {
@@ -169,13 +146,20 @@ export const getThread = async (req: Request, res: Response) => {
             user: { select: { id: true, name: true, email: true, role: true } },
           },
         },
-        messages: { orderBy: { sentAt: "asc" }, take: 200 },
+        property: { select: { id: true, title: true } },
+        stayListing: { select: { id: true, slug: true, title: true } },
+        reservation: { select: { id: true, code: true, guestId: true, hostId: true } },
       },
     });
-
-    res.json(convo);
+    const page = await prisma.message.findMany({
+      where: { conversationId: id, ...(before ? { sentAt: { lt: before } } : {}) },
+      orderBy: [{ sentAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+    });
+    const hasMore = page.length > limit;
+    res.json({ ...convo, messages: page.slice(0, limit).reverse(), hasMore });
   } catch (err) {
-    res.status(500).json({ message: "Failed to load thread", error: String(err) });
+    serverError(res, "Failed to load thread", err);
   }
 };
 
@@ -233,10 +217,11 @@ export const postMessageToThread = async (req: Request, res: Response) => {
       data: { updatedAt: now() },
     });
 
-    io.to(`convo:${id}`).emit("msg:new", { conversationId: id, message: msg });
+    // Current participants only, re-checked from the database (T-023).
+    await emitToConversation(id, "msg:new", { conversationId: id, message: msg });
     res.status(201).json(msg);
   } catch (err) {
-    res.status(500).json({ message: "Failed to send message", error: String(err) });
+    serverError(res, "Failed to send message", err);
   }
 };
 
@@ -255,10 +240,10 @@ export const markThreadRead = async (req: Request, res: Response) => {
       data: { lastReadAt: now() },
     });
 
-    io.to(`user:${userId}`).emit("msg:read", { conversationId: id, userId });
+    emitToUsers([userId], "msg:read", { conversationId: id, userId });
     res.json({ ok: true, lastReadAt: part.lastReadAt });
   } catch (err) {
-    res.status(500).json({ message: "Failed to mark read", error: String(err) });
+    serverError(res, "Failed to mark read", err);
   }
 };
 
@@ -278,13 +263,17 @@ export const startDirectByEmail = async (req: Request, res: Response) => {
 
     const target = await prisma.user.findUnique({
       where: { email: toEmail },
-      select: { id: true },
+      select: { id: true, role: true },
     });
     if (!target?.id) return res.status(404).json({ message: "No such user" });
 
     if (target.id === userId) return res.status(400).json({ message: "Cannot message yourself" });
 
-    const convo = await ensureDirectThread(userId, target.id, subject);
+    // W5 CF-5: the messaging matrix — no conversation with an arbitrary user outside a listing, booking or support context.
+    const decision = await canStartDirect({ id: userId, role: req.user?.role }, target);
+    if (!decision.allowed) return res.status(403).json({ message: NOT_ALLOWED_MESSAGE, code: "MESSAGING_NOT_ALLOWED" });
+
+    const convo = decision.existingId ? { id: decision.existingId } : await ensureDirectThread(userId, target.id, subject);
 
     const full = await prisma.conversation.findUnique({
       where: { id: convo.id },
@@ -296,7 +285,7 @@ export const startDirectByEmail = async (req: Request, res: Response) => {
 
     res.status(201).json(full);
   } catch (err) {
-    res.status(500).json({ message: "Failed to start message", error: String(err) });
+    serverError(res, "Failed to start message", err);
   }
 };
 
@@ -314,7 +303,7 @@ export const validateRecipientEmail = async (req: Request, res: Response) => {
 
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ message: "Failed to validate recipient", error: String(err) });
+    serverError(res, "Failed to validate recipient", err);
   }
 };
 
@@ -395,12 +384,13 @@ export const adminBroadcast = async (req: Request, res: Response) => {
       },
     });
 
-    // push to recipients (UI will pull unread counts)
-    io.emit("broadcast:new", { conversationId: convo.id, messageId: msg.id });
+    // T-046: only the recipients are told, under the event name the web app listens for
+    // (before: `broadcast:new` to every connected socket, which no client handled).
+    emitToUsers(uniqueTargetIds, "msg:broadcast", { conversationId: convo.id, messageId: msg.id });
 
     res.status(201).json({ id: convo.id, recipients: uniqueTargetIds.length });
   } catch (err) {
-    res.status(500).json({ message: "Broadcast failed", error: String(err) });
+    serverError(res, "Broadcast failed", err);
   }
 };
 
@@ -410,18 +400,35 @@ export const validateRecipient = async (req: Request, res: Response) => {
     const email = String(req.query.email || "").trim().toLowerCase();
     if (!email) return res.status(400).json({ message: "email is required" });
 
+    // T-032 (R-H3): answers only whether a conversation can be started; never the recipient's
+    // name, role or id (POST /api/messages/start-direct creates the thread by email).
     const meId = req.user?.id;
-    const user = await prisma.user.findUnique({
-      where: { email },
-      select: { id: true, email: true, name: true, role: true },
-    });
+    const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
 
-    if (!user) return res.status(404).json({ message: "User not found" });
+    if (!user) return res.status(404).json({ ok: false, message: "No user found with that email. Please confirm the address and try again." });
     if (meId && user.id === meId)
-      return res.status(400).json({ message: "You cannot message yourself." });
+      return res.status(400).json({ ok: false, message: "You cannot message yourself." });
 
-    return res.json({ user });
+    return res.json({ ok: true });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to validate recipient", error: String(err?.message || err) });
+    return serverError(res, "Failed to validate recipient", err);
+  }
+};
+/**
+ * POST /api/messages/threads  { propertyId, content }  (R-M25)
+ * A signed-in visitor's enquiry from a listing page. The recipient is the listing's lister
+ * (any client-sent `toUserId` is ignored); the listing must be published.
+ */
+export const startListingEnquiry = async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    const { propertyId, content } = req.body as { propertyId: string; content: string };
+    const r = await sendListingEnquiry({ senderId: userId, propertyId, content });
+    if (r.kind === "LISTING_NOT_FOUND") return res.status(404).json({ message: "This listing is no longer available." });
+    if (r.kind === "OWN_LISTING") return res.status(400).json({ message: "You cannot send an enquiry about your own listing." });
+    return res.status(201).json({ conversationId: r.conversationId, message: r.message });
+  } catch {
+    res.status(500).json({ message: "Failed to send message" });
   }
 };

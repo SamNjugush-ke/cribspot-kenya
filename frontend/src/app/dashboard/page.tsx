@@ -29,7 +29,7 @@ function landingForRole(role: Role) {
     case "SUPER_ADMIN":
       return "/dashboard/super";
     case "ADMIN":
-      return "/dashboard/admin";
+      return "/dashboard/super";
     case "EDITOR":
       return "/dashboard/editor";
     case "AGENT":
@@ -37,7 +37,7 @@ function landingForRole(role: Role) {
     case "LISTER":
       return "/dashboard/lister";
     case "RENTER":
-      return "/dashboard/renter";
+      return "/dashboard/customer";
     default:
       return "/";
   }

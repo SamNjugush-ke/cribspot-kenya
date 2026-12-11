@@ -2,6 +2,7 @@
 
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 const normQuery = (req: any) => {
   const raw = (req.query?.q ?? req.query?.search ?? "").toString();
@@ -21,7 +22,7 @@ export const listTags = async (req: Request, res: Response) => {
     });
     res.json(tags);
   } catch (err) {
-    res.status(500).json({ message: "Failed to list tags", error: err });
+    serverError(res, "Failed to list tags", err);
   }
 };
 
@@ -44,7 +45,7 @@ export const createTag = async (req: Request, res: Response) => {
     if (err.code === "P2002") {
       return res.status(400).json({ message: "Tag already exists" });
     }
-    res.status(500).json({ message: "Failed to create tag", error: err });
+    serverError(res, "Failed to create tag", err);
   }
 };
 
@@ -55,7 +56,7 @@ export const deleteTag = async (req: Request, res: Response) => {
     await prisma.tag.delete({ where: { id } });
     res.json({ message: "Tag deleted" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to delete tag", error: err });
+    serverError(res, "Failed to delete tag", err);
   }
 };
 
@@ -73,7 +74,7 @@ export const attachTagToBlog = async (req: Request, res: Response) => {
     if (err.code === "P2002") {
       return res.status(400).json({ message: "Tag already linked to blog" });
     }
-    res.status(500).json({ message: "Failed to attach tag", error: err });
+    serverError(res, "Failed to attach tag", err);
   }
 };
 
@@ -88,7 +89,7 @@ export const detachTagFromBlog = async (req: Request, res: Response) => {
 
     res.json({ message: "Tag detached from blog" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to detach tag", error: err });
+    serverError(res, "Failed to detach tag", err);
   }
 };
 
@@ -105,7 +106,7 @@ export const listCategories = async (req: Request, res: Response) => {
     });
     res.json(categories);
   } catch (err) {
-    res.status(500).json({ message: "Failed to list categories", error: err });
+    serverError(res, "Failed to list categories", err);
   }
 };
 
@@ -128,7 +129,7 @@ export const createCategory = async (req: Request, res: Response) => {
     if (err.code === "P2002") {
       return res.status(400).json({ message: "Category already exists" });
     }
-    res.status(500).json({ message: "Failed to create category", error: err });
+    serverError(res, "Failed to create category", err);
   }
 };
 
@@ -139,7 +140,7 @@ export const deleteCategory = async (req: Request, res: Response) => {
     await prisma.category.delete({ where: { id } });
     res.json({ message: "Category deleted" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to delete category", error: err });
+    serverError(res, "Failed to delete category", err);
   }
 };
 
@@ -157,7 +158,7 @@ export const attachCategoryToBlog = async (req: Request, res: Response) => {
     if (err.code === "P2002") {
       return res.status(400).json({ message: "Category already linked to blog" });
     }
-    res.status(500).json({ message: "Failed to attach category", error: err });
+    serverError(res, "Failed to attach category", err);
   }
 };
 
@@ -172,7 +173,7 @@ export const detachCategoryFromBlog = async (req: Request, res: Response) => {
 
     res.json({ message: "Category detached from blog" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to detach category", error: err });
+    serverError(res, "Failed to detach category", err);
   }
 };
 
@@ -199,7 +200,7 @@ export const searchTags = async (req: Request, res: Response) => {
 
     res.json(tags);
   } catch (err) {
-    res.status(500).json({ message: "Failed to search tags", error: err });
+    serverError(res, "Failed to search tags", err);
   }
 };
 
@@ -226,7 +227,7 @@ export const createAndAttachTag = async (req: Request, res: Response) => {
     if (err.code === "P2002") {
       return res.status(400).json({ message: "Tag already attached" });
     }
-    res.status(500).json({ message: "Failed to create/attach tag", error: err });
+    serverError(res, "Failed to create/attach tag", err);
   }
 };
 
@@ -252,7 +253,7 @@ export const searchCategories = async (req: Request, res: Response) => {
 
     res.json(cats);
   } catch (err) {
-    res.status(500).json({ message: "Failed to search categories", error: err });
+    serverError(res, "Failed to search categories", err);
   }
 };
 
@@ -294,7 +295,7 @@ export const createAndAttachCategory = async (req: Request, res: Response) => {
 
     res.status(201).json(category);
   } catch (err) {
-    res.status(500).json({ message: "Failed to create/attach category", error: err });
+    serverError(res, "Failed to create/attach category", err);
   }
 };
 
@@ -316,7 +317,7 @@ export const updateTag = async (req: Request, res: Response) => {
     res.json(updated);
   } catch (err: any) {
     if (err.code === "P2002") return res.status(400).json({ message: "Tag already exists" });
-    res.status(500).json({ message: "Failed to update tag", error: err });
+    serverError(res, "Failed to update tag", err);
   }
 };
 
@@ -338,7 +339,7 @@ export const updateCategory = async (req: Request, res: Response) => {
     res.json(updated);
   } catch (err: any) {
     if (err.code === "P2002") return res.status(400).json({ message: "Category already exists" });
-    res.status(500).json({ message: "Failed to update category", error: err });
+    serverError(res, "Failed to update category", err);
   }
 };
 

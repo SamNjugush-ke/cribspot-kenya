@@ -1,4 +1,4 @@
-# Rentals Kenya — Fresh Frontend
+# CribSpot Kenya — Frontend
 
 A clean, modern Next.js (App Router + TS) frontend aligned to your brand and wired to your backend APIs.
 
@@ -6,7 +6,7 @@ A clean, modern Next.js (App Router + TS) frontend aligned to your brand and wir
 ```bash
 cd frontend
 npm i
-cp .env.local.sample .env.local   # set NEXT_PUBLIC_API_BASE
+cp .env.example .env.local   # set NEXT_PUBLIC_API_BASE
 npm run dev
 ```
 

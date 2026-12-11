@@ -1,6 +1,9 @@
 import { Request, Response } from "express";
+import { escapeHtml, safeLinkUrl, sanitizeBlogHtml } from "../lib/html/sanitize";
 import prisma from "../utils/prisma";
+import { auditLog } from "../utils/audit";
 import { Prisma, ContentFormat, Role } from "@prisma/client";
+import { serverError } from "../lib/http/serverError";
 
 /* ---------------- Helpers ---------------- */
 
@@ -214,19 +217,25 @@ function renderTipTapToHtml(json: any): string {
         case "paragraph":
           return `<p>${(node.content || []).map(recur).join("")}</p>`;
         case "text": {
-          let text = node.text || "";
+          // T-034: text is escaped; link URLs must be http, https, mailto or site-relative.
+          let text = escapeHtml(node.text || "");
           if (node.marks) {
             for (const mark of node.marks) {
               if (mark.type === "bold") text = `<strong>${text}</strong>`;
               if (mark.type === "italic") text = `<em>${text}</em>`;
               if (mark.type === "underline") text = `<u>${text}</u>`;
-              if (mark.type === "link") text = `<a href="${mark.attrs.href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+              if (mark.type === "link") {
+                const href = safeLinkUrl(mark.attrs?.href);
+                if (href) text = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+              }
             }
           }
           return text;
         }
-        case "heading":
-          return `<h${node.attrs.level}>${(node.content || []).map(recur).join("")}</h${node.attrs.level}>`;
+        case "heading": {
+          const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 2));
+          return `<h${level}>${(node.content || []).map(recur).join("")}</h${level}>`;
+        }
         case "bulletList":
           return `<ul>${(node.content || []).map(recur).join("")}</ul>`;
         case "orderedList":
@@ -267,12 +276,14 @@ function deriveContentFields(contentJson: Prisma.InputJsonValue | null, format: 
       ? extractTextFromTipTap(contentJson)
       : "";
 
-  const contentHtml =
+  // T-034: the generated HTML always passes the allow-list (EditorJS blocks carry inline HTML).
+  const contentHtml = sanitizeBlogHtml(
     format === "EDITORJS" && contentJson
       ? renderEditorJsToHtml(contentJson)
       : format === "TIPTAP" && contentJson
       ? renderTipTapToHtml(contentJson)
-      : null;
+      : null
+  );
 
   return {
     textPlain,
@@ -287,7 +298,8 @@ function serializeBlogForRead<T extends Record<string, any>>(blog: T): T {
       ? (blog.contentJson as Prisma.InputJsonValue)
       : null;
 
-  if (!rawContent) return blog;
+  // T-034: stored HTML from before sanitising is cleaned on every read.
+  if (!rawContent) return "contentHtml" in blog ? { ...blog, contentHtml: sanitizeBlogHtml(blog.contentHtml) } : blog;
 
   const format = pickContentFormat(String(blog.contentFormat || "TIPTAP"));
   const derived = deriveContentFields(rawContent, format);
@@ -296,7 +308,7 @@ function serializeBlogForRead<T extends Record<string, any>>(blog: T): T {
     ...blog,
     contentJson: rawContent,
     contentText: derived.textPlain || blog.contentText || null,
-    contentHtml: derived.contentHtml || blog.contentHtml || null,
+    contentHtml: derived.contentHtml || sanitizeBlogHtml(blog.contentHtml) || null,
     readingTimeMins: derived.readingTimeMins || blog.readingTimeMins || 1,
     excerpt: blog.excerpt || toExcerpt(rawContent, format, blog.title || ""),
   };
@@ -339,6 +351,7 @@ export const listBlogs = async (req: Request, res: Response) => {
       user?.role === Role.ADMIN ||
       user?.role === Role.SUPER_ADMIN;
 
+    const wantsTrash = isPrivileged && status === "trash";
     const wantsDraftOnly = status === "draft";
     const wantsPublishedOnly = status === "published";
     const wantsAll = status === "all" || includeUnpublished === "1";
@@ -347,6 +360,8 @@ export const listBlogs = async (req: Request, res: Response) => {
 
     if (!isPrivileged) {
       publishedFilter = true;
+    } else if (wantsTrash) {
+      publishedFilter = undefined;
     } else {
       if (wantsPublishedOnly) publishedFilter = true;
       else if (wantsDraftOnly) publishedFilter = false;
@@ -356,6 +371,8 @@ export const listBlogs = async (req: Request, res: Response) => {
 
     const where: Prisma.BlogWhereInput = {
       published: publishedFilter,
+      // D-35: Trash shows only trashed posts; every other view (and the public) never shows them.
+      deletedAt: wantsTrash ? { not: null } : null,
       OR: search
         ? [
             { title: { contains: search, mode: "insensitive" } },
@@ -381,6 +398,7 @@ export const listBlogs = async (req: Request, res: Response) => {
           excerpt: true,
           published: true,
           publishedAt: true,
+          deletedAt: true,
           authorUser: { select: { id: true, name: true } },
         },
       }),
@@ -397,7 +415,7 @@ export const listBlogs = async (req: Request, res: Response) => {
       },
     });
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch blogs", error: err });
+    serverError(res, "Failed to fetch blogs", err);
   }
 };
 
@@ -417,7 +435,7 @@ export const getBlog = async (req: Request, res: Response) => {
 
     if (!blog) return res.status(404).json({ message: "Blog not found" });
 
-    if (!blog.published) {
+    if (!blog.published || blog.deletedAt) {
       const u = (req as any).user;
       const allowed = u && [Role.EDITOR, Role.ADMIN, Role.SUPER_ADMIN].includes(u.role);
       if (!allowed) return res.status(404).json({ message: "Blog not found" });
@@ -425,7 +443,7 @@ export const getBlog = async (req: Request, res: Response) => {
 
     res.json(serializeBlogForRead(blog));
   } catch (err) {
-    res.status(500).json({ message: "Failed to load blog", error: err });
+    serverError(res, "Failed to load blog", err);
   }
 };
 
@@ -483,7 +501,7 @@ export const createBlog = async (req: Request, res: Response) => {
 
     res.status(201).json(created);
   } catch (err) {
-    res.status(500).json({ message: "Failed to create blog", error: err });
+    serverError(res, "Failed to create blog", err);
   }
 };
 
@@ -519,6 +537,9 @@ export const updateBlog = async (req: Request, res: Response) => {
     const derived = deriveContentFields(contentJson, contentFormat);
 
     const nextPublished = typeof published === "boolean" ? published : existing.published;
+    if (nextPublished && existing.deletedAt) {
+      return res.status(409).json({ message: "Restore the post from Trash before publishing it.", code: "BLOG_IN_TRASH" });
+    }
     const nextPublishedAt = nextPublished ? existing.publishedAt ?? new Date() : null;
 
     const updated = await prisma.blog.update({
@@ -543,18 +564,58 @@ export const updateBlog = async (req: Request, res: Response) => {
 
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ message: "Failed to update blog", error: err });
+    serverError(res, "Failed to update blog", err);
   }
 };
 
-// DELETE /api/blogs/:id
+// D-35 (T-045): Trash and Restore (soft delete). A trashed post is unpublished.
+export const trashBlog = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.blog.findUnique({ where: { id }, select: { id: true, deletedAt: true } });
+    if (!existing) return res.status(404).json({ message: "Blog not found" });
+    if (!existing.deletedAt) {
+      await prisma.blog.update({ where: { id }, data: { deletedAt: new Date(), published: false, publishedAt: null } });
+      await auditLog(req, { action: "BLOG_TRASHED", targetType: "BLOG", targetId: id });
+    }
+    const blog = await prisma.blog.findUnique({ where: { id }, select: { id: true, deletedAt: true, published: true } });
+    return res.json({ message: "Moved to Trash", blog });
+  } catch {
+    return res.status(500).json({ message: "Failed to move the post to Trash" });
+  }
+};
+
+export const restoreBlog = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.blog.findUnique({ where: { id }, select: { id: true, deletedAt: true } });
+    if (!existing) return res.status(404).json({ message: "Blog not found" });
+    if (existing.deletedAt) {
+      await prisma.blog.update({ where: { id }, data: { deletedAt: null } }); // comes back as a draft
+      await auditLog(req, { action: "BLOG_RESTORED", targetType: "BLOG", targetId: id });
+    }
+    const blog = await prisma.blog.findUnique({ where: { id }, select: { id: true, deletedAt: true, published: true } });
+    return res.json({ message: "Restored as a draft", blog });
+  } catch {
+    return res.status(500).json({ message: "Failed to restore the post" });
+  }
+};
+
+// DELETE /api/blogs/:id — moves to Trash; `?hard=1` deletes permanently, only a post already in Trash.
 export const deleteBlog = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    if (String(req.query.hard ?? "") !== "1") return trashBlog(req, res);
+    const existing = await prisma.blog.findUnique({ where: { id }, select: { deletedAt: true } });
+    if (!existing) return res.status(404).json({ message: "Blog not found" });
+    if (!existing.deletedAt) {
+      return res.status(409).json({ message: "Move the post to Trash before deleting it permanently.", code: "BLOG_NOT_IN_TRASH" });
+    }
     await prisma.blog.delete({ where: { id } });
-    res.json({ message: "Blog deleted" });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to delete blog", error: err });
+    await auditLog(req, { action: "BLOG_DELETED_PERMANENTLY", targetType: "BLOG", targetId: id });
+    return res.json({ message: "Blog deleted" });
+  } catch {
+    return res.status(500).json({ message: "Failed to delete blog" });
   }
 };
 
@@ -569,7 +630,7 @@ export const listComments = async (req: Request, res: Response) => {
     });
     res.json(comments);
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch comments", error: err });
+    serverError(res, "Failed to fetch comments", err);
   }
 };
 
@@ -584,7 +645,7 @@ export const addComment = async (req: Request, res: Response) => {
 
     if (!content?.trim()) return res.status(400).json({ message: "Comment cannot be empty" });
 
-    const blog = await prisma.blog.findFirst({ where: { id, published: true } });
+    const blog = await prisma.blog.findFirst({ where: { id, published: true, deletedAt: null } });
     if (!blog) return res.status(404).json({ message: "Blog not found" });
 
     const created = await prisma.blogComment.create({
@@ -593,7 +654,7 @@ export const addComment = async (req: Request, res: Response) => {
 
     res.status(201).json(created);
   } catch (err) {
-    res.status(500).json({ message: "Failed to add comment", error: err });
+    serverError(res, "Failed to add comment", err);
   }
 };
 
@@ -602,14 +663,14 @@ export const listLatestBlogs = async (req: Request, res: Response) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 8, 20);
     const blogs = await prisma.blog.findMany({
-      where: { published: true },
+      where: { published: true, deletedAt: null },
       orderBy: { publishedAt: "desc" },
       take: limit,
       select: { id: true, title: true, slug: true, coverImage: true, publishedAt: true, excerpt: true },
     });
     res.json(blogs);
   } catch (err) {
-    res.status(500).json({ message: "Failed to load blogs", error: err });
+    serverError(res, "Failed to load blogs", err);
   }
 };
 
@@ -637,7 +698,7 @@ export const duplicateBlog = async (req: Request, res: Response) => {
             : (Prisma as any).JsonNull,
         contentFormat: blog.contentFormat,
         contentText: blog.contentText,
-        contentHtml: blog.contentHtml,
+        contentHtml: sanitizeBlogHtml(blog.contentHtml),
         readingTimeMins: blog.readingTimeMins,
         seoTitle: blog.seoTitle,
         seoDesc: blog.seoDesc,
@@ -649,7 +710,7 @@ export const duplicateBlog = async (req: Request, res: Response) => {
 
     res.json(copy);
   } catch (err) {
-    res.status(500).json({ message: "Failed to duplicate blog", error: err });
+    serverError(res, "Failed to duplicate blog", err);
   }
 };
 
@@ -669,7 +730,7 @@ export const getBlogBySlug = async (req: Request, res: Response) => {
 
     if (!blog) return res.status(404).json({ message: "Blog not found" });
 
-    if (!blog.published) {
+    if (!blog.published || blog.deletedAt) {
       const u = (req as any).user;
       const allowed = u && [Role.EDITOR, Role.ADMIN, Role.SUPER_ADMIN].includes(u.role);
       if (!allowed) return res.status(404).json({ message: "Blog not found" });
@@ -677,6 +738,6 @@ export const getBlogBySlug = async (req: Request, res: Response) => {
 
     res.json(serializeBlogForRead(blog));
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch blog", error: err });
+    serverError(res, "Failed to fetch blog", err);
   }
 };

@@ -2,6 +2,7 @@
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { auditLog } from "../utils/audit";
+import { logError } from "../lib/http/serverError";
 
 // Helper: compute expiry
 function addDays(date: Date, days: number) {
@@ -28,6 +29,9 @@ const subscriptionInclude = {
       durationInDays: true,
       totalListings: true,
       featuredListings: true,
+      stayListings: true,
+      stayFeatured: true,
+      scope: true,
       isActive: true,
     },
   },
@@ -89,6 +93,9 @@ export const adminListSubscriptions = async (req: Request, res: Response) => {
             durationInDays: true,
             totalListings: true,
             featuredListings: true,
+            stayListings: true,
+            stayFeatured: true,
+            scope: true,
           },
         },
       },
@@ -98,7 +105,7 @@ export const adminListSubscriptions = async (req: Request, res: Response) => {
 
     return res.json({ items, meta: { total, take: safeTake, skip: safeSkip } });
   } catch (err) {
-    console.error("adminListSubscriptions error", err);
+    logError("adminListSubscriptions error", err);
     return res.status(500).json({ error: "Failed to list subscriptions" });
   }
 };
@@ -126,8 +133,10 @@ export const adminGrantSubscription = async (req: Request, res: Response) => {
     const computedExpiry = expiresAt ? new Date(expiresAt) : addDays(start, plan.durationInDays);
 
     // Find active subscription (if any)
+    // Only a package of the same type can be topped up: allowances are drawn from packages
+    // whose type covers them (§16.6 Q-2), so a different type gets its own package.
     const activeSub = await prisma.subscription.findFirst({
-      where: { userId, isActive: true },
+      where: { userId, isActive: true, plan: { scope: plan.scope } },
       orderBy: { expiresAt: "desc" },
     });
 
@@ -143,6 +152,8 @@ export const adminGrantSubscription = async (req: Request, res: Response) => {
           isActive: true,
           remainingListings: activeSub.remainingListings + plan.totalListings,
           remainingFeatured: activeSub.remainingFeatured + plan.featuredListings,
+          remainingStayListings: activeSub.remainingStayListings + plan.stayListings,
+          remainingStayFeatured: activeSub.remainingStayFeatured + plan.stayFeatured,
           // NOTE: planId remains unchanged by design
         },
         include: subscriptionInclude,
@@ -162,11 +173,15 @@ export const adminGrantSubscription = async (req: Request, res: Response) => {
             expiresAt: activeSub.expiresAt,
             remainingListings: activeSub.remainingListings,
             remainingFeatured: activeSub.remainingFeatured,
+            remainingStayListings: activeSub.remainingStayListings,
+            remainingStayFeatured: activeSub.remainingStayFeatured,
           },
           after: {
             expiresAt: updated.expiresAt,
             remainingListings: updated.remainingListings,
             remainingFeatured: updated.remainingFeatured,
+            remainingStayListings: updated.remainingStayListings,
+            remainingStayFeatured: updated.remainingStayFeatured,
           },
         },
       });
@@ -187,6 +202,8 @@ export const adminGrantSubscription = async (req: Request, res: Response) => {
         expiresAt: computedExpiry,
         remainingListings: plan.totalListings,
         remainingFeatured: plan.featuredListings,
+        remainingStayListings: plan.stayListings,
+        remainingStayFeatured: plan.stayFeatured,
         isActive: true,
       },
       include: subscriptionInclude,
@@ -205,12 +222,14 @@ export const adminGrantSubscription = async (req: Request, res: Response) => {
         expiresAt: created.expiresAt,
         remainingListings: created.remainingListings,
         remainingFeatured: created.remainingFeatured,
+        remainingStayListings: created.remainingStayListings,
+        remainingStayFeatured: created.remainingStayFeatured,
       },
     });
 
     return res.json({ mode: "created", subscription: created });
   } catch (err) {
-    console.error("adminGrantSubscription error", err);
+    logError("adminGrantSubscription error", err);
     return res.status(500).json({ error: "Failed to grant subscription" });
   }
 };
@@ -261,7 +280,7 @@ export const adminExtendSubscription = async (req: Request, res: Response) => {
 
     return res.json(updated);
   } catch (err) {
-    console.error("adminExtendSubscription error", err);
+    logError("adminExtendSubscription error", err);
     return res.status(500).json({ error: "Failed to extend subscription" });
   }
 };
@@ -282,12 +301,16 @@ export const adminResetSubscriptionUsage = async (req: Request, res: Response) =
     const before = {
       remainingListings: sub.remainingListings,
       remainingFeatured: sub.remainingFeatured,
+      remainingStayListings: sub.remainingStayListings,
+      remainingStayFeatured: sub.remainingStayFeatured,
     };
 
     const data: any = {};
     if (resetToPlanDefaults) {
       data.remainingListings = sub.plan.totalListings;
       data.remainingFeatured = sub.plan.featuredListings;
+      data.remainingStayListings = sub.plan.stayListings;
+      data.remainingStayFeatured = sub.plan.stayFeatured;
     } else {
       if (remainingListings !== undefined) {
         const v = Number(remainingListings);
@@ -326,13 +349,15 @@ export const adminResetSubscriptionUsage = async (req: Request, res: Response) =
         after: {
           remainingListings: updated.remainingListings,
           remainingFeatured: updated.remainingFeatured,
+          remainingStayListings: updated.remainingStayListings,
+          remainingStayFeatured: updated.remainingStayFeatured,
         },
       },
     });
 
     return res.json(updated);
   } catch (err) {
-    console.error("adminResetSubscriptionUsage error", err);
+    logError("adminResetSubscriptionUsage error", err);
     return res.status(500).json({ error: "Failed to reset subscription usage" });
   }
 };

@@ -1,4 +1,6 @@
 // frontend/src/lib/super/api.ts
+import { absolutizeUploads } from "@/lib/apiOrigin";
+import { api as typedApi } from "@/lib/api/client";
 import { API_BASE } from "@/lib/api";
 import { getToken, getJwtPayload } from "./auth";
 
@@ -48,7 +50,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     cache: "no-store",
   });
 
-  const json = await res.json().catch(() => null);
+  const json = absolutizeUploads(await res.json().catch(() => null)); // T-022b
 
   if (!res.ok) {
     throw new Error((json as any)?.message || "Request failed");
@@ -68,13 +70,14 @@ export async function fetchMyEffectivePermissions(): Promise<Permission[]> {
   // SUPER_ADMIN bypass (server-side) — in UI we treat as “all access”
   if (role === "SUPER_ADMIN") return ["*"];
 
-  // We rely on your existing endpoint (admin-only). If the current user doesn't
-  // have MANAGE_USERS, this will 403 — that's OK; we fall back to role-only gating.
   if (!userId) return [];
 
+  // The caller's own permissions (R-L17): GET /api/auth/me/permissions works for every signed-in
+  // user, so non-admins no longer trigger a 403 on the admin-only endpoint.
   try {
-    const data = await apiFetch<{ permissions: Permission[] }>(`/admin/rbac/effective/${userId}`);
-    return data.permissions || [];
+    const { data } = await typedApi.GET("/api/auth/me/permissions");
+    if (!data) return [];
+    return data.all ? ["*"] : (data.permissions as Permission[]);
   } catch {
     return [];
   }

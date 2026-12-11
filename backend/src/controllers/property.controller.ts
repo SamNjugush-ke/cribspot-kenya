@@ -1,24 +1,24 @@
 // backend/src/controllers/property.controller.ts
 import { Request, Response } from "express";
+import { uploadFilePath } from "../lib/http/uploadUrls";
+import { canSeePrivate, FULL_LISTER_SELECT, isListingAdmin, PUBLIC_LISTER_SELECT, withPublicLister } from "../modules/properties/propertyViews";
+import { leadsFor, revealContact } from "../modules/properties/contactReveal.service";
+import { DomainError } from "../lib/http/errors";
+import type { NextFunction } from "express";
+import { acceptedType, IMAGE_TYPES, uploadsRoot } from "../lib/files/fileType";
 import prisma from "../utils/prisma";
 import { getActiveSubscription, getPublishedCount } from "../utils/subscriptionUtils";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { consumeQuotaFIFO } from "../utils/subscriptionQuota";
+import { AllowanceError, archiveInTx, featureInTx, publishInTx, unfeatureInTx, unpublishInTx } from "../modules/allowances/allowance.service";
 import { ListingStatus } from "@prisma/client";
+import { serverError } from "../lib/http/serverError";
+import { assertListerHasPhone, assertPublishable, ListingQualityError, qualityErrorBody, unitTypeProblems } from "../modules/properties/listingQuality";
+import { pageOf, setTotal } from "../lib/http/paging";
 
 /** Helpers */
-const RAW_PUBLIC_BASE = process.env.PUBLIC_BASE_URL || "http://localhost:4000";
-function pickPublicBase(raw: string) {
-  const first = raw
-    .split(",")
-    .map((s) => s.trim())
-    .find(Boolean);
-  return first || "http://localhost:4000";
-}
-const PUBLIC_BASE = pickPublicBase(RAW_PUBLIC_BASE);
-const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+const UPLOADS_ROOT = uploadsRoot();
 
 function ensureDirSync(dir: string) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -40,60 +40,6 @@ function parseAmenityNames(input?: string | string[] | null): string[] {
 
 function normStr(v: any): string {
   return typeof v === "string" ? v.trim() : String(v ?? "").trim();
-}
-
-type PublishValidationResult = {
-  ok: boolean;
-  missing: string[];
-  message?: string;
-};
-
-function validatePropertyForPublish(input: {
-  title?: any;
-  location?: any;
-  description?: any;
-  county?: any;
-  constituency?: any;
-  ward?: any;
-  units?: any[];
-  images?: any[];
-}): PublishValidationResult {
-  const missing: string[] = [];
-
-  if (!normStr(input.title)) missing.push("title");
-  if (!normStr(input.location)) missing.push("location");
-  if (!normStr(input.description)) missing.push("description");
-  if (!normStr(input.county)) missing.push("county");
-  if (!normStr(input.constituency)) missing.push("constituency");
-  if (!normStr(input.ward)) missing.push("ward");
-
-  const units = Array.isArray(input.units) ? input.units : [];
-  if (!units.length) {
-    missing.push("unit details");
-  } else {
-    const invalidUnit = units.some((u) => {
-      const type = normStr(u?.type);
-      const bedrooms = Number(u?.bedrooms);
-      const bathrooms = Number(u?.bathrooms);
-      const rent = Number(u?.rent);
-      const available = Number(u?.available);
-      return !type || bedrooms < 1 || bathrooms < 1 || rent < 1 || available < 1;
-    });
-    if (invalidUnit) missing.push("complete unit details");
-  }
-
-  const images = Array.isArray(input.images) ? input.images.filter((img) => normStr(img?.url)) : [];
-  if (!images.length) missing.push("at least one image");
-
-  if (missing.length) {
-    return {
-      ok: false,
-      missing,
-      message: `This listing is incomplete for publishing. Missing: ${missing.join(", ")}.`,
-    };
-  }
-
-  return { ok: true, missing: [] };
 }
 
 /* =========================
@@ -126,10 +72,14 @@ export const getAllProperties = async (req: Request, res: Response) => {
 
     const amenityNames = parseAmenityNames(amenities as any);
 
+    // T-033 (R-H2): the public sees PUBLISHED listings only; listing admins (APPROVE_LISTINGS or
+    // SUPER_ADMIN, DB-checked) may filter by any status (ALL / none => no status filter).
+    const admin = await isListingAdmin(req);
     const where: any = {
       location: location ? { contains: String(location), mode: "insensitive" } : undefined,
-      status:
-        status !== undefined && String(status) !== "ALL" ? String(status) : undefined, // ALL => no status filter
+      status: admin
+        ? status !== undefined && String(status) !== "ALL" ? String(status) : undefined
+        : "PUBLISHED",
       featured: featured !== undefined ? String(featured) === "true" : undefined,
       county: county ? String(county) : undefined,
       constituency: constituency ? String(constituency) : undefined,
@@ -182,7 +132,7 @@ export const getAllProperties = async (req: Request, res: Response) => {
           units: true,
           images: true,
           amenities: { include: { amenity: true } },
-          lister: { select: { id: true, name: true, email: true, phone: true } }, // ✅ includes phone
+          lister: { select: admin ? FULL_LISTER_SELECT : PUBLIC_LISTER_SELECT },
         },
         orderBy: { createdAt: "desc" },
         take,
@@ -199,7 +149,7 @@ export const getAllProperties = async (req: Request, res: Response) => {
       pages: Math.ceil(total / take),
     });
   } catch (err) {
-    res.status(500).json({ message: "Filter fetch failed", error: String(err) });
+    serverError(res, "Filter fetch failed", err);
   }
 };
 
@@ -265,7 +215,7 @@ export const getAreaSuggestions = async (req: Request, res: Response) => {
 
     res.json({ items });
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch area suggestions", error: String(err) });
+    serverError(res, "Failed to fetch area suggestions", err);
   }
 };
 
@@ -279,13 +229,19 @@ export const getPropertyDetails = async (req: Request, res: Response) => {
         units: true,
         images: true,
         amenities: { include: { amenity: true } },
-        lister: { select: { id: true, name: true, email: true, phone: true } },
+        lister: { select: FULL_LISTER_SELECT },
       },
     });
     if (!property) return res.status(404).json({ error: "Property not found" });
-    res.json(property);
+    // D-36: an archived listing is gone for everyone but listing admins.
+    if (property.status === "ARCHIVED" && !(await isListingAdmin(req))) return res.status(404).json({ error: "Property not found" });
+    // T-033: the owner and listing admins see every status and the full lister; the public sees
+    // PUBLISHED listings only, with the lister's public fields.
+    if (await canSeePrivate(req, property.listerId)) return res.json(property);
+    if (property.status !== "PUBLISHED") return res.status(404).json({ error: "Property not found" });
+    res.json(withPublicLister(property));
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch property details", details: String(err) });
+    serverError(res, "Failed to fetch property details", err, "error");
   }
 };
 
@@ -298,13 +254,19 @@ export const getPropertyById = async (req: Request, res: Response) => {
         units: true,
         images: true,
         amenities: { include: { amenity: true } },
-        lister: { select: { id: true, name: true, email: true, phone: true } },
+        lister: { select: FULL_LISTER_SELECT },
       },
     });
     if (!property) return res.status(404).json({ error: "Property not found" });
-    res.json(property);
+    // D-36: an archived listing is gone for everyone but listing admins.
+    if (property.status === "ARCHIVED" && !(await isListingAdmin(req))) return res.status(404).json({ error: "Property not found" });
+    // T-033: the owner and listing admins see every status and the full lister; the public sees
+    // PUBLISHED listings only, with the lister's public fields.
+    if (await canSeePrivate(req, property.listerId)) return res.json(property);
+    if (property.status !== "PUBLISHED") return res.status(404).json({ error: "Property not found" });
+    res.json(withPublicLister(property));
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch property", details: String(err) });
+    serverError(res, "Failed to fetch property", err, "error");
   }
 };
 
@@ -315,7 +277,9 @@ export const getSimilarProperties = async (req: Request, res: Response) => {
       where: { id },
       include: { units: true },
     });
-    if (!base) return res.status(404).json({ message: "Base property not found" });
+    if (!base || (base.status !== "PUBLISHED" && !(await canSeePrivate(req, base.listerId)))) {
+      return res.status(404).json({ message: "Base property not found" });
+    }
 
     const county = base.county as string | undefined;
     const unitType = base.units?.[0]?.type;
@@ -331,7 +295,7 @@ export const getSimilarProperties = async (req: Request, res: Response) => {
         units: true,
         images: true,
         amenities: { include: { amenity: true } },
-        lister: { select: { id: true, name: true, email: true, phone: true } },
+        lister: { select: PUBLIC_LISTER_SELECT },
       },
       orderBy: { createdAt: "desc" },
       take: 8,
@@ -339,7 +303,7 @@ export const getSimilarProperties = async (req: Request, res: Response) => {
 
     res.json(similar);
   } catch (err) {
-    res.status(500).json({ message: "Failed to load similar properties", error: String(err) });
+    serverError(res, "Failed to load similar properties", err);
   }
 };
 
@@ -369,7 +333,7 @@ export const getPropertyStatsByConstituency = async (req: Request, res: Response
 
     res.json(result);
   } catch (err) {
-    res.status(500).json({ message: "Failed to compute stats by constituency", error: String(err) });
+    serverError(res, "Failed to compute stats by constituency", err);
   }
 };
 
@@ -386,24 +350,25 @@ export const createProperty = async (req: Request, res: Response) => {
 
     const shouldPublish = publishNow === true;
 
-    if (shouldPublish) {
-      const validation = validatePropertyForPublish({
-        title,
-        location,
-        description,
-        county,
-        constituency,
-        ward,
-        units: Array.isArray(units) ? units : [],
-        images: Array.isArray(images) ? images : [],
-      });
+    // T-058: an unknown unit type is never stored; a listing published at once meets every rule.
+    const typeProblems = unitTypeProblems(Array.isArray(units) ? units : []);
+    if (typeProblems.length) return res.status(400).json(qualityErrorBody(typeProblems));
 
-      if (!validation.ok) {
-        return res.status(400).json({
-          message: validation.message || "Listing is incomplete for publish",
-          missing: validation.missing,
-          code: "INCOMPLETE_LISTING",
+    if (shouldPublish) {
+      try {
+        await assertListerHasPhone(prisma, listerId); // CF-3 (A-54)
+        assertPublishable({
+          title,
+          location,
+          description,
+          county,
+          constituency,
+          ward,
+          units: Array.isArray(units) ? units : [],
+          images: Array.isArray(images) ? images : [],
         });
+      } catch (err) {
+        return allowanceErrorResponse(res, err, "Listing is incomplete for publish");
       }
     }
 
@@ -422,7 +387,7 @@ export const createProperty = async (req: Request, res: Response) => {
           ward: ward ?? null,
           area: finalArea,
           listerId,
-          status: shouldPublish ? "PUBLISHED" : "DRAFT",
+          status: "DRAFT",
           consumedSlot: false,
           units: Array.isArray(units) && units.length ? { create: units } : undefined,
           images: Array.isArray(images) && images.length ? { create: images } : undefined,
@@ -430,21 +395,9 @@ export const createProperty = async (req: Request, res: Response) => {
         include: { units: true, images: true },
       });
 
-      let quota = null as any;
-
-      if (shouldPublish) {
-        quota = await consumeQuotaFIFO({
-          tx,
-          userId: listerId,
-          needListings: 1,
-          needFeatured: created.featured ? 1 : 0,
-        });
-
-        await tx.property.update({
-          where: { id: created.id },
-          data: { consumedSlot: true },
-        });
-      }
+      // T-035: publishing at once uses one listing allowance through the ledger.
+      if (shouldPublish) await publishInTx(tx, listerId, created.id);
+      const quota = null;
 
       const final = await tx.property.findUnique({
         where: { id: created.id },
@@ -456,28 +409,14 @@ export const createProperty = async (req: Request, res: Response) => {
 
     return res.status(201).json(result);
   } catch (err: any) {
-    if (err?.code === "INSUFFICIENT_LISTING_QUOTA") {
-      return res.status(402).json({
-        message: "No listing quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-    if (err?.code === "INSUFFICIENT_FEATURED_QUOTA") {
-      return res.status(402).json({
-        message: "No featured quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-
-    console.error("createProperty error", err);
-    return res.status(500).json({ message: "Failed to create property", error: String(err) });
+    return allowanceErrorResponse(res, err, "Failed to create property");
   }
 };
 
 export const updateProperty = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { title, location, description, featured, units, amenities, county, constituency, ward, area } = req.body;
+    const { title, location, description, units, amenities, county, constituency, ward, area } = req.body;
 
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
@@ -486,9 +425,33 @@ export const updateProperty = async (req: Request, res: Response) => {
       where: { id },
       include: { amenities: true, units: true, images: true },
     });
-    if (!property) return res.status(404).json({ message: "Property not found" });
+    if (!property || property.status === "ARCHIVED") return res.status(404).json({ message: "Property not found" });
 
     if (property.listerId !== userId) return res.status(403).json({ message: "Not your listing" });
+
+    // T-058 (A-46): unknown unit types are rejected on every edit; a live listing must still meet
+    // every rule after the edit. Checked before anything is written.
+    if (Array.isArray(units)) {
+      const typeProblems = unitTypeProblems(units);
+      if (typeProblems.length) return res.status(400).json(qualityErrorBody(typeProblems));
+    }
+    if (property.status === "PUBLISHED") {
+      const pick = <T,>(v: T | undefined, cur: T) => (v === undefined ? cur : v);
+      try {
+        assertPublishable({
+          title: pick(title, property.title),
+          location: pick(location, property.location),
+          description: pick(description, property.description),
+          county: pick(county, property.county),
+          constituency: pick(constituency, property.constituency),
+          ward: pick(ward, property.ward),
+          units: Array.isArray(units) ? units : property.units,
+          images: property.images,
+        });
+      } catch (err) {
+        return allowanceErrorResponse(res, err, "Update failed");
+      }
+    }
 
     let amenityOps: any = undefined;
     if (amenities !== undefined) {
@@ -512,7 +475,6 @@ export const updateProperty = async (req: Request, res: Response) => {
         title,
         location,
         description,
-        featured,
         county,
         constituency,
         ward,
@@ -551,7 +513,7 @@ export const updateProperty = async (req: Request, res: Response) => {
 
     res.json(final);
   } catch (err) {
-    res.status(500).json({ message: "Update failed", error: String(err) });
+    serverError(res, "Update failed", err);
   }
 };
 
@@ -569,31 +531,12 @@ export const deleteProperty = async (req: Request, res: Response) => {
     if (!prop) return res.status(404).json({ message: "Property not found" });
     if (prop.listerId !== userId) return res.status(403).json({ message: "Not your listing" });
 
-    try {
-      for (const img of prop.images) {
-        const uploadsPrefix = `${PUBLIC_BASE}/uploads/`;
-        if (img.url.startsWith(uploadsPrefix)) {
-          const rel = img.url.substring(uploadsPrefix.length);
-          const abs = path.join(UPLOADS_ROOT, rel);
-          if (fs.existsSync(abs)) fs.unlinkSync(abs);
-        }
-      }
-      const propDir = path.join(UPLOADS_ROOT, "properties", id);
-      if (fs.existsSync(propDir)) fs.rmSync(propDir, { recursive: true, force: true });
-    } catch {}
-
-    await prisma.$transaction(async (tx) => {
-      await tx.favorite.deleteMany({ where: { propertyId: id } });
-      await tx.propertyAmenity.deleteMany({ where: { propertyId: id } });
-      await tx.image.deleteMany({ where: { propertyId: id } });
-      await tx.unit.deleteMany({ where: { propertyId: id } });
-      await tx.listingBoost.deleteMany({ where: { propertyId: id } });
-      await tx.property.delete({ where: { id } });
-    });
-
+    // D-36 (T-049): archived, not deleted — the listing disappears for the lister and the public,
+    // its allowances are released (not returned), and its history (photos, enquiries) is kept.
+    await prisma.$transaction((tx) => archiveInTx(tx, userId, id));
     res.json({ message: "Property deleted" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to delete property", error: String(err) });
+    return allowanceErrorResponse(res, err, "Failed to delete property");
   }
 };
 
@@ -601,182 +544,106 @@ export const deleteProperty = async (req: Request, res: Response) => {
    PUBLISH / STATUS
    ========================= */
 
-export const getPublishedProperties = async (_req: Request, res: Response) => {
+export const getPublishedProperties = async (req: Request, res: Response) => {
   try {
-    const listings = await prisma.property.findMany({
-      where: { status: "PUBLISHED" },
-      include: { units: true, images: true, amenities: { include: { amenity: true } } },
-      orderBy: { createdAt: "desc" },
-    });
-
+    // T-048: bounded (100 per page by default and at most); the array shape is kept.
+    const { take, skip } = pageOf(req, { def: 100, max: 100 });
+    const where = { status: "PUBLISHED" as const };
+    const [listings, total] = await Promise.all([
+      prisma.property.findMany({
+        where,
+        include: { units: true, images: true, amenities: { include: { amenity: true } } },
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+      }),
+      prisma.property.count({ where }),
+    ]);
+    setTotal(res, total);
     res.json(listings);
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch properties", error: String(err) });
+    serverError(res, "Failed to fetch properties", err);
   }
 };
 
-// publish property
+// PATCH /api/properties/:id/publish — uses one listing allowance (T-035, §16.6 Q-4).
 export const publishProperty = async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
     const listerId = req.user?.id;
     if (!listerId) return res.status(401).json({ message: "Unauthorized" });
-
-    const result = await prisma.$transaction(async (tx) => {
-      const property = await tx.property.findUnique({
-        where: { id },
-        include: { units: true, images: true },
-      });
-      if (!property) return { kind: "not_found" as const };
-      if (property.listerId !== listerId) return { kind: "forbidden" as const };
-
-      const validation = validatePropertyForPublish(property);
-      if (!validation.ok) {
-        return { kind: "invalid" as const, validation };
-      }
-
-      if (property.status === "PUBLISHED") {
-        return { kind: "ok" as const, property, quota: null };
-      }
-
-      const quota = await consumeQuotaFIFO({
-        tx,
-        userId: listerId,
-        needListings: 1,
-        needFeatured: property.featured ? 1 : 0,
-      });
-
-      const updated = await tx.property.update({
-        where: { id },
-        data: {
-          status: "PUBLISHED",
-          consumedSlot: true,
-        },
-        include: { units: true, images: true },
-      });
-
-      return { kind: "ok" as const, property: updated, quota };
-    });
-
-    if (result.kind === "not_found") return res.status(404).json({ message: "Property not found" });
-    if (result.kind === "forbidden") return res.status(403).json({ message: "Not your listing" });
-    if (result.kind === "invalid") {
-      return res.status(400).json({
-        message: result.validation.message || "Listing is incomplete for publish",
-        missing: result.validation.missing,
-        code: "INCOMPLETE_LISTING",
-      });
-    }
-
-    return res.json(result);
-  } catch (err: any) {
-    if (err?.code === "INSUFFICIENT_LISTING_QUOTA") {
-      return res.status(402).json({
-        message: "No listing quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-    if (err?.code === "INSUFFICIENT_FEATURED_QUOTA") {
-      return res.status(402).json({
-        message: "No featured quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-    console.error("publishProperty error", err);
-    return res.status(500).json({ message: "Failed to publish", error: String(err) });
+    await assertListerHasPhone(prisma, listerId); // CF-3 (A-54)
+    const result = await prisma.$transaction((tx) =>
+      publishInTx(tx, listerId, req.params.id, (p) => {
+        assertPublishable(p);
+      })
+    );
+    return res.json({ kind: "ok", property: result.property, quota: null });
+  } catch (err: unknown) {
+    return allowanceErrorResponse(res, err, "Failed to publish");
   }
 };
 
-// Change Property Status
+// PATCH /api/properties/:id/status { newStatus } — publishing uses an allowance; unpublishing and
+// returning to draft release it without giving it back (T-035, Q-6, Q-8).
 export const changePropertyStatus = async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
     const { newStatus } = req.body as { newStatus?: ListingStatus };
     const listerId = req.user?.id;
-
     if (!listerId) return res.status(401).json({ message: "Unauthorized" });
     if (!newStatus) return res.status(400).json({ message: "newStatus is required" });
+    if (!["DRAFT", "PUBLISHED", "UNPUBLISHED"].includes(newStatus)) return res.status(400).json({ message: "Invalid newStatus" });
 
-    const allowed: ListingStatus[] = ["DRAFT", "PUBLISHED", "UNPUBLISHED"];
-    if (!allowed.includes(newStatus)) {
-      return res.status(400).json({ message: "Invalid newStatus" });
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      const property = await tx.property.findUnique({
-        where: { id },
-        include: { units: true, images: true },
-      });
-      if (!property) return { kind: "not_found" as const };
-      if (property.listerId !== listerId) return { kind: "forbidden" as const };
-
-      if (property.status === newStatus) {
-        return { kind: "no_change" as const };
-      }
-
+    if (newStatus === "PUBLISHED") await assertListerHasPhone(prisma, listerId); // CF-3 (A-54)
+    const updated = await prisma.$transaction(async (tx) => {
       if (newStatus === "PUBLISHED") {
-        const validation = validatePropertyForPublish(property);
-        if (!validation.ok) {
-          return { kind: "invalid" as const, validation };
-        }
-
-        const quota = await consumeQuotaFIFO({
-          tx,
-          userId: listerId,
-          needListings: 1,
-          needFeatured: property.featured ? 1 : 0,
+        const r = await publishInTx(tx, listerId, req.params.id, (p) => {
+          if (p.status === "PUBLISHED") throw new AllowanceError("NO_CHANGE", 400, "No change in status");
+          assertPublishable(p);
         });
-
-        const updated = await tx.property.update({
-          where: { id },
-          data: { status: "PUBLISHED", consumedSlot: true },
-          include: { units: true, images: true },
-        });
-
-        return { kind: "ok" as const, updated, quota };
+        return r.property;
       }
-
-      const updated = await tx.property.update({
-        where: { id },
-        data: {
-          status: newStatus,
-          consumedSlot: property.status === "PUBLISHED" ? false : property.consumedSlot,
-        },
-        include: { units: true, images: true },
-      });
-
-      return { kind: "ok" as const, updated, quota: null };
+      return unpublishInTx(tx, listerId, req.params.id, newStatus);
     });
-
-    if (result.kind === "not_found") return res.status(404).json({ message: "Property not found" });
-    if (result.kind === "forbidden") return res.status(403).json({ message: "Property not found or access denied" });
-    if (result.kind === "no_change") return res.status(400).json({ message: "No change in status" });
-    if (result.kind === "invalid") {
-      return res.status(400).json({
-        message: result.validation.message || "Listing is incomplete for publish",
-        missing: result.validation.missing,
-        code: "INCOMPLETE_LISTING",
-      });
-    }
-
-    return res.json(result);
-  } catch (err: any) {
-    if (err?.code === "INSUFFICIENT_LISTING_QUOTA") {
-      return res.status(402).json({
-        message: "No listing quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-    if (err?.code === "INSUFFICIENT_FEATURED_QUOTA") {
-      return res.status(402).json({
-        message: "No featured quota remaining. Please subscribe/extend.",
-        details: err.meta,
-      });
-    }
-    console.error("changePropertyStatus error", err);
-    return res.status(500).json({ message: "Failed to change status", error: String(err) });
+    return res.json({ kind: "ok", updated, quota: null });
+  } catch (err: unknown) {
+    return allowanceErrorResponse(res, err, "Failed to change status");
   }
 };
+
+// POST /api/properties/:id/feature — uses one featured allowance (T-035, Q-5).
+export const featureProperty = async (req: Request, res: Response) => {
+  try {
+    const listerId = req.user?.id;
+    if (!listerId) return res.status(401).json({ message: "Unauthorized" });
+    const property = await prisma.$transaction((tx) => featureInTx(tx, listerId, req.params.id));
+    return res.json(property);
+  } catch (err: unknown) {
+    return allowanceErrorResponse(res, err, "Failed to feature the listing");
+  }
+};
+
+// POST /api/properties/:id/unfeature — the featured allowance is not returned (Q-6).
+export const unfeatureProperty = async (req: Request, res: Response) => {
+  try {
+    const listerId = req.user?.id;
+    if (!listerId) return res.status(401).json({ message: "Unauthorized" });
+    const property = await prisma.$transaction((tx) => unfeatureInTx(tx, listerId, req.params.id));
+    return res.json(property);
+  } catch (err: unknown) {
+    return allowanceErrorResponse(res, err, "Failed to unfeature the listing");
+  }
+};
+
+function allowanceErrorResponse(res: Response, err: unknown, fallback: string) {
+  if (err instanceof ListingQualityError) return res.status(400).json(qualityErrorBody(err.problems));
+  if (err instanceof AllowanceError) {
+    // safe: domain error message (AllowanceError texts are written for end users)
+    const body: Record<string, unknown> = { message: err.message, code: err.code };
+    if (err.code === "INCOMPLETE_LISTING") body.missing = err.missing ?? [];
+    return res.status(err.httpStatus).json(body);
+  }
+  return serverError(res, fallback, err);
+}
 
 /* =========================
    MINE / IMAGES
@@ -790,8 +657,8 @@ export const getMyProperties = async (req: Request, res: Response) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const status = req.query.status as string | undefined;
 
-    const where: any = { listerId: userId };
-    if (status) where.status = status;
+    const where: any = { listerId: userId, status: { not: "ARCHIVED" } };
+    if (status && status !== "ARCHIVED") where.status = status;
 
     const [items, total] = await Promise.all([
       prisma.property.findMany({
@@ -804,9 +671,17 @@ export const getMyProperties = async (req: Request, res: Response) => {
       prisma.property.count({ where }),
     ]);
 
-    res.json({ items, total, limit, page, pages: Math.ceil(total / limit) });
+    // T-041 (R-L10): status counts over ALL of the caller's listings, not just this page.
+    const grouped = await prisma.property.groupBy({ by: ["status"], where: { listerId: userId, status: { not: "ARCHIVED" } }, _count: { _all: true } });
+    const featuredCount = await prisma.property.count({ where: { listerId: userId, featured: true } });
+    const counts = { total: 0, PUBLISHED: 0, DRAFT: 0, UNPUBLISHED: 0, featured: featuredCount };
+    for (const g of grouped) {
+      counts[g.status as "PUBLISHED" | "DRAFT" | "UNPUBLISHED"] = g._count._all;
+      counts.total += g._count._all;
+    }
+    res.json({ items, total, limit, page, pages: Math.ceil(total / limit), counts });
   } catch (err) {
-    res.status(500).json({ message: "Failed to load your properties", error: String(err) });
+    serverError(res, "Failed to load your properties", err);
   }
 };
 
@@ -827,7 +702,7 @@ export const getPropertyStatsByCounty = async (_req: Request, res: Response) => 
 
     res.json(result);
   } catch (err) {
-    res.status(500).json({ message: "Failed to compute stats by county", error: String(err) });
+    serverError(res, "Failed to compute stats by county", err);
   }
 };
 
@@ -839,21 +714,23 @@ export const uploadPropertyImage = async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
 
     const prop = await prisma.property.findUnique({ where: { id: propertyId } });
-    if (!prop) return res.status(404).json({ message: "Property not found" });
+    if (!prop || prop.status === "ARCHIVED") return res.status(404).json({ message: "Property not found" });
     if (prop.listerId !== userId) return res.status(403).json({ message: "Not your listing" });
 
     const file = (req as any).file as Express.Multer.File | undefined;
     if (!file) return res.status(400).json({ message: "No file uploaded (field name must be 'file')" });
 
-    const safeExt = path.extname(file.originalname || "").toLowerCase() || ".jpg";
-    const name = crypto.randomBytes(10).toString("hex") + safeExt;
+    // Type from the content, extension from the server (T-022).
+    const type = acceptedType(file.buffer, IMAGE_TYPES);
+    if (!type) return res.status(415).json({ message: "Unsupported file type. Upload a JPEG, PNG, GIF or WebP image." });
+    const name = crypto.randomBytes(10).toString("hex") + type.ext;
     const dir = path.join(UPLOADS_ROOT, "properties", propertyId);
     ensureDirSync(dir);
 
     const abs = path.join(dir, name);
     fs.writeFileSync(abs, file.buffer);
 
-    const publicUrl = `${pickPublicBase(process.env.PUBLIC_BASE_URL || "") || PUBLIC_BASE}/uploads/properties/${propertyId}/${name}`;
+    const publicUrl = `/uploads/properties/${propertyId}/${name}`; // T-022b: stored relative
 
     const created = await prisma.image.create({
       data: { url: publicUrl, propertyId },
@@ -861,7 +738,7 @@ export const uploadPropertyImage = async (req: Request, res: Response) => {
 
     res.status(201).json(created);
   } catch (err) {
-    res.status(500).json({ message: "Failed to upload image", error: String(err) });
+    serverError(res, "Failed to upload image", err);
   }
 };
 
@@ -872,7 +749,7 @@ export const removePropertyImage = async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ message: "Unauthorized" });
 
     const prop = await prisma.property.findUnique({ where: { id: propertyId } });
-    if (!prop) return res.status(404).json({ message: "Property not found" });
+    if (!prop || prop.status === "ARCHIVED") return res.status(404).json({ message: "Property not found" });
     if (prop.listerId !== userId) return res.status(403).json({ message: "Not your listing" });
 
     const img = await prisma.image.findUnique({ where: { id: imageId } });
@@ -881,18 +758,49 @@ export const removePropertyImage = async (req: Request, res: Response) => {
     }
 
     try {
-      const uploadsPrefix = `${PUBLIC_BASE}/uploads/`;
-      if (img.url.startsWith(uploadsPrefix)) {
-        const rel = img.url.substring(uploadsPrefix.length);
-        const abs = path.join(UPLOADS_ROOT, rel);
-        if (fs.existsSync(abs)) fs.unlinkSync(abs);
-      }
+      // T-022b: relative or own-origin URL → contained file path.
+      const abs = uploadFilePath(img.url, UPLOADS_ROOT);
+      if (abs && fs.existsSync(abs)) fs.unlinkSync(abs);
     } catch {}
 
     await prisma.image.delete({ where: { id: imageId } });
 
     res.json({ message: "Image removed" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to remove image", error: String(err) });
+    serverError(res, "Failed to remove image", err);
+  }
+};
+
+/* =========================
+   CONTACT REVEAL (T-033, §16.8)
+   ========================= */
+
+// POST /api/properties/:id/contact-reveal  { channel: "phone" | "email" }
+export const revealListerContact = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const channel = (req.body as { channel: "phone" | "email" }).channel;
+    const result = await revealContact({
+      propertyId: req.params.id,
+      channel,
+      ip: req.ip,
+      userId: (req.user as { id?: string } | undefined)?.id ?? null,
+    });
+    if (result.kind === "NOT_FOUND") throw new DomainError("LISTING_NOT_FOUND", 404, "This listing is not available.");
+    if (result.kind === "NOT_AVAILABLE") throw new DomainError("CONTACT_NOT_AVAILABLE", 404, "The lister has not shared this contact detail.");
+    if (result.kind === "RATE_LIMITED") throw new DomainError("RATE_LIMITED", 429, "Too many requests. Please try again later.");
+    return res.json({ channel, value: result.value });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// GET /api/properties/mine/contact-reveals — the lister's leads
+export const getMyContactReveals = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req.user as { id?: string } | undefined)?.id;
+    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    return res.json(await leadsFor(userId));
+  } catch (err) {
+    next(err);
   }
 };

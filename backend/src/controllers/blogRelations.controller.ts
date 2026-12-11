@@ -1,6 +1,7 @@
 //backend/src/controllers/blogRelations.controller
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 /* ----------- TAGS ----------- */
 
@@ -17,7 +18,7 @@ export const getBlogTags = async (req: Request, res: Response) => {
     if (!blog) return res.status(404).json({ message: "Blog not found" });
     res.json(blog.tags.map((bt) => bt.tag));
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch tags", error: err });
+    serverError(res, "Failed to fetch tags", err);
   }
 };
 
@@ -38,7 +39,7 @@ export const addBlogTags = async (req: Request, res: Response) => {
     });
     res.json(updated?.tags.map((bt) => bt.tag));
   } catch (err) {
-    res.status(500).json({ message: "Failed to update tags", error: err });
+    serverError(res, "Failed to update tags", err);
   }
 };
 
@@ -57,7 +58,7 @@ export const getBlogCategories = async (req: Request, res: Response) => {
     if (!blog) return res.status(404).json({ message: "Blog not found" });
     res.json(blog.categories.map((bc) => bc.category));
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch categories", error: err });
+    serverError(res, "Failed to fetch categories", err);
   }
 };
 
@@ -78,6 +79,6 @@ export const addBlogCategories = async (req: Request, res: Response) => {
     });
     res.json(updated?.categories.map((bc) => bc.category));
   } catch (err) {
-    res.status(500).json({ message: "Failed to update categories", error: err });
+    serverError(res, "Failed to update categories", err);
   }
 };

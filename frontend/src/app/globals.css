@@ -1,18 +1,9 @@
-/*frontend/src/app/globals.css */
+/* frontend/src/app/globals.css — CribSpot design tokens (W4-B2, §18, §14).
+   Brand: Blue #004AAD (primary), Red #D62828 (errors / destructive only), Sky #3FA9F5 (soft tints only,
+   never text or icons on white: 2.56:1), Charcoal #1E1E1E (text), Soft Gray #F4F4F4 (surfaces). */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-:root { color-scheme: light; }
-
-body {
-  @apply bg-brand-white text-brand-black;
-  font-feature-settings: "liga" 1, "calt" 1;
-}
-
-.container {
-  @apply max-w-7xl mx-auto px-4;
-}
 
 /* Swiper core styles imported globally to avoid FOUC on sliders */
 @import "swiper/css";
@@ -20,11 +11,341 @@ body {
 @import "swiper/css/pagination";
 
 @layer base {
-  :root { --background: 0 0% 100%; --foreground: 224 71.4% 4.1%; --card: 0 0% 100%; --card-foreground: 224 71.4% 4.1%; --popover: 0 0% 100%; --popover-foreground: 224 71.4% 4.1%; --primary: 220.9 39.3% 11%; --primary-foreground: 210 20% 98%; --secondary: 220 14.3% 95.9%; --secondary-foreground: 220.9 39.3% 11%; --muted: 220 14.3% 95.9%; --muted-foreground: 220 8.9% 46.1%; --accent: 220 14.3% 95.9%; --accent-foreground: 220.9 39.3% 11%; --destructive: 0 84.2% 60.2%; --destructive-foreground: 210 20% 98%; --border: 220 13% 91%; --input: 220 13% 91%; --ring: 224 71.4% 4.1%; --chart-1: 12 76% 61%; --chart-2: 173 58% 39%; --chart-3: 197 37% 24%; --chart-4: 43 74% 66%; --chart-5: 27 87% 67%; --radius: 0.5rem; }
-  .dark { --background: 224 71.4% 4.1%; --foreground: 210 20% 98%; --card: 224 71.4% 4.1%; --card-foreground: 210 20% 98%; --popover: 224 71.4% 4.1%; --popover-foreground: 210 20% 98%; --primary: 210 20% 98%; --primary-foreground: 220.9 39.3% 11%; --secondary: 215 27.9% 16.9%; --secondary-foreground: 210 20% 98%; --muted: 215 27.9% 16.9%; --muted-foreground: 217.9 10.6% 64.9%; --accent: 215 27.9% 16.9%; --accent-foreground: 210 20% 98%; --destructive: 0 62.8% 30.6%; --destructive-foreground: 210 20% 98%; --border: 215 27.9% 16.9%; --input: 215 27.9% 16.9%; --ring: 216 12.2% 83.9%; --chart-1: 220 70% 50%; --chart-2: 160 60% 45%; --chart-3: 30 80% 55%; --chart-4: 280 65% 60%; --chart-5: 340 75% 55%; } }
+  :root {
+    color-scheme: light;
+    --background: 0 0% 100%;
+    --foreground: 0 0% 12%; /* #1E1E1E */
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 12%;
+    --primary: 214 100% 34%; /* #004AAD */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 96%; /* #F4F4F4 */
+    --secondary-foreground: 0 0% 12%;
+    --muted: 0 0% 96%;
+    --muted-foreground: 215 10% 40%; /* 5.9:1 on white */
+    --accent: 206 93% 96%; /* Sky as a soft tint */
+    --accent-foreground: 214 100% 28%;
+    --destructive: 0 68% 50%; /* #D62828 */
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 13% 90%;
+    --input: 220 13% 86%;
+    --ring: 205 75% 43%; /* darker Sky, ≥ 3:1 for focus rings */
+    --radius: 0.625rem;
+  }
 
-@layer base {
   * {
-    @apply border-border; }
+    @apply border-border;
+  }
+
   body {
-    @apply bg-background text-foreground; } }
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "liga" 1, "calt" 1;
+  }
+
+  /* Visible keyboard focus everywhere (WCAG 2.2 AA). */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+.container {
+  @apply max-w-7xl mx-auto px-4;
+}
+
+/* T-056 (D-29): no ads outside content pages, even if the script is already loaded. */
+body[data-ads="off"] ins.adsbygoogle,
+body[data-ads="off"] .google-auto-placed {
+  display: none !important;
+}
+
+/*
+ * W4-B9 (U-34): a grid without a column class gets one column that may shrink below its content
+ * (the browser default is an auto column as wide as the longest unbreakable line, which pushed pages
+ * wider than a 375 px screen). In the base layer, so every grid-cols-* utility still overrides it.
+ */
+@layer base {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+   Hub landing (W7c, A-63; approved design docs/design/hub/). The hub fills the screen without scrolling at
+   every size from 320×568. Ground navy #00214F, panel shade to #001C44, a blue colour-blend layer (#004AAD)
+   over each photo, focus ring 3 px sky #3FA9F5. Breakpoints: < 768 phone bands; 768–1023 three equal panels;
+   ≥ 1024 three panels where hover or focus grows one to --hub-grow (HUB_HOVER_GROW).
+   ------------------------------------------------------------------------------------------------ */
+.hub-root {
+  position: relative;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #00214f;
+  color: #fff;
+  font-family: var(--font-hub-text), system-ui, sans-serif;
+}
+.hub-h1, .hub-door-title { font-family: var(--font-hub-display), system-ui, sans-serif; font-weight: 800; }
+.hub-header { position: relative; height: 56px; flex: none; }
+.hub-intro { padding: 6px 16px 16px; flex: none; }
+.hub-h1 { margin: 0; font-size: 34px; line-height: 1.02; letter-spacing: -1px; }
+.hub-sub { margin: 8px 0 0; font-size: 15px; line-height: 1.4; color: #d3dfef; }
+.hub-sub-long { display: none; }
+.hub-doors { flex: 1; min-height: 0; display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 3px; }
+.hub-door {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: #fff;
+  text-decoration: none;
+}
+.hub-door-link { position: absolute; inset: 0; z-index: 2; border-radius: 0; }
+.hub-door-link:focus-visible { outline: 3px solid #3fa9f5; outline-offset: -3px; }
+.hub-door-ph { position: absolute; inset: 0; }
+.hub-door-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 40, 94, 0.1), rgba(0, 28, 68, 0.93)); }
+.hub-door-blend { position: absolute; inset: 0; background: #004aad; mix-blend-mode: color; opacity: 0.28; }
+.hub-door-body { position: relative; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.hub-door-badges, .hub-snap, .hub-cta, .hub-door-line { display: none; }
+.hub-door-titlerow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hub-door-title { margin: 0; font-size: 38px; line-height: 1; letter-spacing: -1px; }
+.hub-door-line-short { margin: 0; font-size: 14px; line-height: 1.35; color: #dce7f5; }
+.hub-pill {
+  align-self: flex-start;
+  max-width: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: #fff;
+  color: #1e1e1e;
+  border-radius: 999px;
+  padding: 5px 12px 5px 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.hub-arrow { display: grid; place-items: center; flex: none; border-radius: 999px; background: #fff; color: #004aad; }
+.hub-foot {
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12px;
+  color: #b9c8de;
+  background: #00214f;
+}
+.hub-foot a { color: #b9c8de; text-decoration: none; border-radius: 4px; }
+.hub-foot a:hover { color: #fff; text-decoration: underline; }
+.hub-foot a:focus-visible, .hub-header a:focus-visible { outline: 3px solid #3fa9f5; outline-offset: 2px; }
+.hub-copy { display: none; }
+@media (max-width: 767px) and (max-height: 700px) {
+  .hub-door-line-short { display: none; }
+}
+@media (max-width: 767px) and (max-height: 600px) {
+  .hub-intro { padding-bottom: 10px; }
+  .hub-h1 { font-size: 30px; }
+  .hub-sub { font-size: 13px; margin-top: 4px; }
+  .hub-door-title { font-size: 32px; }
+  .hub-door-body { padding: 10px 14px; }
+}
+
+/* Tablet and desktop: the header and the heading float over three side-by-side panels. */
+@media (min-width: 768px) {
+  .hub-header { position: absolute; height: 76px; background: linear-gradient(180deg, rgba(0, 26, 64, 0.85), rgba(0, 26, 64, 0)); }
+  .hub-intro { position: absolute; z-index: 4; top: 96px; left: 32px; right: 32px; padding: 0; pointer-events: none; }
+  .hub-h1 { font-size: 48px; line-height: 1; letter-spacing: -1.5px; text-shadow: 0 2px 30px rgba(0, 20, 50, 0.45); }
+  .hub-sub { margin-top: 14px; font-size: 17px; line-height: 1.45; color: #e3ecf8; max-width: 560px; text-shadow: 0 1px 16px rgba(0, 20, 50, 0.5); }
+  .hub-sub-long { display: block; }
+  .hub-sub-short { display: none; }
+  .hub-doors { display: flex; gap: 3px; }
+  .hub-door { flex: 1 1 0; }
+  .hub-door-shade {
+    background: linear-gradient(180deg, rgba(0, 33, 79, 0.6) 0%, rgba(0, 40, 94, 0.15) 34%, rgba(0, 40, 94, 0.5) 58%, rgba(0, 28, 68, 0.95) 100%);
+  }
+  .hub-door-body { padding: 0 24px 28px; gap: 12px; }
+  .hub-door-badges { display: flex; align-items: center; gap: 10px; height: 32px; }
+  .hub-phone-only, .hub-pill, .hub-door-line-short { display: none; }
+  .hub-door-title { font-size: 72px; line-height: 0.9; letter-spacing: -2.5px; }
+  .hub-door-line {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.45;
+    color: #dce7f5;
+    height: 2.9em;
+    text-shadow: 0 1px 10px rgba(0, 16, 40, 0.55);
+  }
+  .hub-cta { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 17px; padding-top: 6px; }
+  .hub-snap {
+    border: 0;
+    background: #fff;
+    color: #1e1e1e;
+    border-radius: 16px;
+    padding: 12px;
+    box-shadow: 0 18px 40px rgba(0, 16, 40, 0.35);
+    align-items: center;
+    gap: 14px;
+  }
+  .hub-snap-icon { width: 64px; height: 64px; flex: none; border-radius: 12px; background: #eaf3fe; color: #004aad; display: grid; place-items: center; }
+  .hub-snap-tags { display: none; flex-direction: column; gap: 6px; align-items: flex-end; flex: none; }
+  .hub-foot { height: 40px; padding: 0 32px; justify-content: space-between; font-size: 13px; }
+  .hub-copy { display: inline; }
+}
+/* Tablet: the sample card only on tall screens (≥ 900 px). */
+@media (min-width: 768px) and (min-height: 900px) {
+  .hub-snap { display: flex; }
+}
+
+/* Desktop: the approved 1440×900 design; hover or focus grows one panel. */
+@media (min-width: 1024px) {
+  .hub-intro { top: 112px; left: 48px; right: 48px; }
+  .hub-h1 { font-size: 64px; letter-spacing: -2px; }
+  .hub-sub { font-size: 19px; }
+  .hub-door { transition: flex-grow 0.55s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .hub-door:hover, .hub-door:has(.hub-door-link:focus-visible) { flex-grow: var(--hub-grow, 1.5); }
+  /* Only one panel grows: a focused panel yields to the one under the pointer. */
+  .hub-doors:has(.hub-door:hover) .hub-door:has(.hub-door-link:focus-visible):not(:hover) { flex-grow: 1; }
+  .hub-door-ph { transition: transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .hub-door:hover .hub-door-ph, .hub-door:has(.hub-door-link:focus-visible) .hub-door-ph { transform: scale(1.05); }
+  .hub-door-body { padding: 0 36px 36px; gap: 14px; }
+  .hub-door-title { font-size: 96px; letter-spacing: -3px; }
+  .hub-door-line { font-size: 17px; }
+  .hub-snap { display: flex; transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.45s; }
+  .hub-snap-tags { display: flex; }
+  .hub-door:hover .hub-snap, .hub-door:has(.hub-door-link:focus-visible) .hub-snap { transform: translateY(-6px); box-shadow: 0 26px 50px rgba(0, 16, 40, 0.45); }
+  .hub-cta .hub-arrow { transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .hub-door:hover .hub-cta .hub-arrow, .hub-door:has(.hub-door-link:focus-visible) .hub-cta .hub-arrow { transform: translateX(5px); }
+  .hub-foot { padding: 0 48px; }
+}
+/* Short desktop screens: the sample card gives way first so the heading never meets the panel text. */
+@media (min-width: 1024px) and (max-height: 679px) {
+  .hub-snap { display: none; }
+}
+@media (min-width: 1024px) and (max-height: 577px) {
+  .hub-door-title { font-size: 72px; }
+  .hub-door-line { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-door, .hub-door-ph, .hub-snap, .hub-cta .hub-arrow { transition: none !important; }
+}
+
+/* W5 CF-4: stay maps fill their column; the height follows the screen and never exceeds it. */
+.stay-map { aspect-ratio: 4 / 3; max-height: 70dvh; }
+@media (min-width: 640px) { .stay-map { aspect-ratio: 16 / 9; } }
+@media (min-width: 1024px) { .stay-map { aspect-ratio: auto; height: clamp(360px, 32vw, 420px); } }
+
+/* ------------------------------------------------------------------------------------------------
+   Landing pages and the public header/footer (W7d, A-64; approved design docs/design/landing/).
+   Bricolage Grotesque for headings, Figtree for text (next/font variables from components/hub/fonts.ts),
+   navy #00214F headings, blue #004AAD actions and prices, pale band #F4F7FB, red only for "Soon",
+   sky #3FA9F5 focus. Grid rule (owner, 7 Dec 2026): ≥ 1280 px card sections use --c5 columns (5, 9 for
+   unit types, 3 for the booking steps) and stretch when there are fewer items; 4 / 3 / 2 columns below;
+   phones a snap scroller (or two columns for tiles).
+   ------------------------------------------------------------------------------------------------ */
+.lp-root { font-family: var(--font-hub-text), system-ui, sans-serif; color: #1e1e1e; background: #fff; }
+.lp-wrap { max-width: 1280px; margin-left: auto; margin-right: auto; padding-left: 16px; padding-right: 16px; }
+@media (min-width: 768px) { .lp-wrap { padding-left: 24px; padding-right: 24px; } }
+.lp-h1, .lp-h2, .lp-display { font-family: var(--font-hub-display), system-ui, sans-serif; font-weight: 800; }
+.lp-h1 { margin: 0; font-size: 40px; line-height: 1; letter-spacing: -1.4px; color: #00214f; }
+@media (min-width: 768px) { .lp-h1 { font-size: 52px; } }
+@media (min-width: 1024px) { .lp-h1 { font-size: 58px; letter-spacing: -2px; } }
+.lp-h2 { margin: 0; font-size: 26px; line-height: 1.15; letter-spacing: -0.5px; color: #00214f; }
+@media (min-width: 768px) { .lp-h2 { font-size: 28px; } }
+.lp-focus:focus-visible { outline: 3px solid #3fa9f5; outline-offset: 2px; }
+.lp-focus:focus { box-shadow: none; }
+
+/* A card is one link: the title's link covers the card; its focus ring is drawn on the card. */
+.lp-cover-link { outline: none; }
+.lp-cover-link::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 18px; }
+.lp-card:has(.lp-cover-link:focus-visible) { outline: 3px solid #3fa9f5; outline-offset: 4px; border-radius: 18px; }
+.lp-zoom { transition: transform 0.5s; }
+.lp-card:hover .lp-zoom { transform: scale(1.04); }
+
+.lp-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px 16px; }
+.lp-grid[data-phone="scroll"] {
+  grid-auto-flow: column;
+  grid-auto-columns: 78%;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+}
+.lp-grid[data-phone="scroll"] > * { scroll-snap-align: start; }
+.lp-grid[data-phone="scroll"]::-webkit-scrollbar { display: none; }
+.lp-grid[data-phone="two"] { grid-template-columns: repeat(var(--c2), minmax(0, 1fr)); gap: 12px; }
+.lp-grid[data-phone="stack"] { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 640px) {
+  .lp-grid, .lp-grid[data-phone] { grid-auto-flow: row; overflow: visible; scroll-snap-type: none; grid-template-columns: repeat(var(--c2), minmax(0, 1fr)); }
+}
+@media (min-width: 768px) { .lp-grid, .lp-grid[data-phone] { grid-template-columns: repeat(var(--c3), minmax(0, 1fr)); } }
+@media (min-width: 1024px) { .lp-grid, .lp-grid[data-phone] { grid-template-columns: repeat(var(--c4), minmax(0, 1fr)); } }
+@media (min-width: 1280px) { .lp-grid, .lp-grid[data-phone] { grid-template-columns: repeat(var(--c5), minmax(0, 1fr)); } }
+
+/* Rentals hero: the search card and the three-photo collage (hidden below 900 px). */
+.lp-searchcard { box-shadow: 0 20px 45px rgba(0, 33, 79, 0.1); }
+.lp-collage { display: none; }
+@media (min-width: 900px) {
+  .lp-collage { flex: 1 1 460px; min-width: 0; display: grid; grid-template-columns: 1.2fr 1fr; grid-template-rows: 220px 220px; gap: 12px; }
+}
+
+/* Stays hero: the banner shade and the search — a stacked card on phones, a pill from 768 px. */
+.lp-hero-shade { background: linear-gradient(180deg, rgba(0, 33, 79, 0.05) 20%, rgba(0, 28, 68, 0.82) 100%); }
+.lp-staybar { border-radius: 18px; box-shadow: 0 20px 45px rgba(0, 16, 40, 0.3); max-width: 940px; }
+@media (min-width: 768px) { .lp-staybar { border-radius: 999px; } }
+.lp-tile-shade { background: linear-gradient(180deg, rgba(0, 0, 0, 0) 45%, rgba(0, 28, 68, 0.85)); }
+.lp-chips { scrollbar-width: none; }
+.lp-chips::-webkit-scrollbar { display: none; }
+
+/* Call-to-action bands. */
+.lp-band {
+  position: relative;
+  overflow: hidden;
+  border-radius: 28px;
+  background: #00214f;
+  color: #fff;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+  padding: 32px 24px;
+}
+@media (min-width: 768px) { .lp-band { padding: 44px 48px; } }
+@media (prefers-reduced-motion: reduce) { .lp-zoom { transition: none; } .lp-card:hover .lp-zoom { transform: none; } }
+
+/* ------------------------------------------------------------------------------------------------
+   Dashboards (W7e, A-65; approved design docs/design/dashboards/README.md): page #F6F8FB, white cards with a
+   #E8EBF0 border and 18 px radius, navy #00214F headings in Bricolage Grotesque, Figtree text, blue #004AAD
+   actions, sky #3FA9F5 focus ring (3 px, offset 2). Pages not yet rebuilt to their archetype get the
+   typefaces and heading colour from here.
+   ------------------------------------------------------------------------------------------------ */
+.dash-root { background: #f6f8fb; color: #1e1e1e; font-family: var(--font-hub-text), system-ui, sans-serif; }
+.dash-font { font-family: var(--font-hub-text), system-ui, sans-serif; }
+.dash-h1, .dash-display, .dash-main h1 { font-family: var(--font-hub-display), system-ui, sans-serif; font-weight: 800; color: #00214f; }
+.dash-h1, .dash-main h1 { margin: 0; font-size: 26px; line-height: 1.15; letter-spacing: -0.5px; }
+@media (min-width: 768px) { .dash-h1, .dash-main h1 { font-size: 30px; letter-spacing: -0.6px; } }
+.dash-focus:focus-visible { outline: 3px solid #3fa9f5; outline-offset: 2px; }
+/* Below 1024 px the bottom tab bar is fixed: keep content clear of it and of the phone's safe area. */
+.dash-tabs { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+@media (max-width: 1023px) { .dash-main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); } }

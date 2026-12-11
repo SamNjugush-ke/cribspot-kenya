@@ -1,15 +1,16 @@
 // frontend/src/app/dashboard/super/payments/page.tsx
 "use client";
+import { dateTimeLabel } from "@/lib/format";
 
 import { useEffect, useMemo, useState } from "react";
-import Guard from "@/components/auth/Guard";
+import RequirePermission from "@/components/super/RequirePermission";
 import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { adminFetch } from "@/lib/adminFetch";
-import { Download, RefreshCw, Search, SlidersHorizontal, ArrowUpDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Download, RefreshCw, Search, ChevronLeft, ChevronRight } from "lucide-react";
+import { notify } from "@/lib/feedback";
+import { mpesaWords } from "@/lib/mpesaCodes";
+import { DataTable, EmptyState, PageHeader, StatTile, StatusPill, type Column, type Tone } from "@/components/dashboard/blocks";
 
 type Payment = {
   id: string;
@@ -17,23 +18,31 @@ type Payment = {
   status: "SUCCESS" | "EXPIRED" | "PENDING";
   method: string | null;
   transactionCode?: string | null;
+  /** A-60: M-PESA's answers per attempt (support only). */
+  resultCode?: number | null;
+  resultDesc?: string | null;
+  resultVia?: string | null;
+  earlyResultCode?: number | null;
+  earlyResultDesc?: string | null;
+  stkResponseCode?: string | null;
+  stkResponseDesc?: string | null;
   createdAt: string;
   user?: { email: string } | null;
 };
 
-function cx(...s: Array<string | false | null | undefined>) {
-  return s.filter(Boolean).join(" ");
+/** A-60: what M-PESA answered, one line per answer; W7h: in words, the code kept for support. */
+function MpesaAnswer({ p }: { p: Payment }) {
+  const lines: string[] = [];
+  if (p.resultCode != null || p.resultDesc) lines.push(`Result: ${mpesaWords(p.resultCode, p.resultDesc)} (${p.resultCode ?? "—"})${p.resultVia ? `, from the ${p.resultVia === "CALLBACK" ? "callback" : "status check"}` : ""}`);
+  if (p.earlyResultCode != null) lines.push(`Early, not final: ${mpesaWords(p.earlyResultCode, p.earlyResultDesc)} (${p.earlyResultCode})`);
+  if (p.stkResponseCode != null || p.stkResponseDesc) lines.push(`Prompt request: ${mpesaWords(p.stkResponseCode, p.stkResponseDesc)} (${p.stkResponseCode ?? "—"})`);
+  if (!lines.length) return <span className="text-[#5F6673]">—</span>;
+  return <div className="min-w-[220px] space-y-0.5 whitespace-normal text-xs">{lines.map((l) => <div key={l}>{l}</div>)}</div>;
 }
 
 function formatKes(n: number) {
   const v = Number(n || 0);
   return `KES ${v.toLocaleString()}`;
-}
-
-function statusBadge(status: Payment["status"]) {
-  if (status === "SUCCESS") return "bg-emerald-50 text-emerald-700 border-emerald-200";
-  if (status === "PENDING") return "bg-amber-50 text-amber-700 border-amber-200";
-  return "bg-red-50 text-red-700 border-red-200";
 }
 
 function toCSV(rows: Record<string, any>[]) {
@@ -66,9 +75,9 @@ function downloadText(filename: string, text: string, mime = "text/csv;charset=u
 
 export default function PaymentsPage() {
   return (
-    <Guard allowed={["SUPER_ADMIN"]}>
+    <RequirePermission anyOf={["VIEW_TRANSACTIONS_ALL"]}>
       <PaymentsInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -108,7 +117,7 @@ function PaymentsInner() {
       setItems(arr);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to load payments");
+      notify(e?.message || "Failed to load payments");
       setItems([]);
     } finally {
       setLoading(false);
@@ -209,19 +218,6 @@ function PaymentsInner() {
     };
   }, [displayed]);
 
-  function toggleSort(field: keyof Payment) {
-    setSort((prev) =>
-      prev && prev.field === field
-        ? { field, dir: prev.dir === "asc" ? "desc" : "asc" }
-        : { field, dir: "asc" }
-    );
-  }
-
-  function sortIndicator(field: keyof Payment) {
-    if (!sort || sort.field !== field) return null;
-    return <span className="ml-1 text-[10px] opacity-70">{sort.dir === "asc" ? "↑" : "↓"}</span>;
-  }
-
   const clearFilters = () => {
     setQ("");
     setStatus("ALL");
@@ -248,7 +244,7 @@ function PaymentsInner() {
       downloadText(`payments_view_${new Date().toISOString().slice(0, 10)}.csv`, toCSV(rows));
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Export failed");
+      notify(e?.message || "Export failed");
     } finally {
       setExporting(false);
     }
@@ -257,309 +253,121 @@ function PaymentsInner() {
   const canPrev = page > 1;
   const canNext = page < totalPages;
 
+  const PAY_WORD: Record<string, string> = { SUCCESS: "Paid", PENDING: "Waiting for M-PESA", EXPIRED: "Expired", FAILED: "Failed" };
+  const PAY_TONE: Record<string, Tone> = { SUCCESS: "green", PENDING: "amber", EXPIRED: "grey", FAILED: "red" };
+  const cols: Column<Payment>[] = [
+    { key: "when", header: "Date", cell: (p) => <span className="whitespace-nowrap">{dateTimeLabel(p.createdAt)}</span> },
+    { key: "who", header: "Lister", cell: (p) => p.user?.email ?? "—" },
+    { key: "amount", header: "Amount", cell: (p) => <strong className="whitespace-nowrap">{formatKes(p.amount)}</strong> },
+    { key: "status", header: "Status", cell: (p) => <StatusPill tone={PAY_TONE[p.status] ?? "grey"}>{PAY_WORD[p.status] ?? p.status}</StatusPill> },
+    { key: "method", header: "Method", cell: (p) => p.method ?? "—" },
+    { key: "receipt", header: "M-PESA receipt", cell: (p) => <span className="font-mono text-xs">{p.transactionCode ?? "—"}</span> },
+    { key: "mpesa", header: "M-PESA answer", cell: (p) => <MpesaAnswer p={p} /> },
+  ];
+
   return (
-    <section className="space-y-6">
-      {/* Header */}
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-bold">Payments</h1>
-          <p className="text-sm text-gray-600">
-            {loading
-              ? "Loading…"
-              : `Filtered total: ${filteredCountClient.toLocaleString()} (showing page ${page} of ${totalPages})`}
-          </p>
-        </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Package payments"
+        description="Listers' package purchases: CribSpot revenue. Guest payments for bookings are held for hosts and are not revenue; they are under Finance."
+        actions={
+          <>
+            <Button variant="outline" onClick={exportCurrentView} disabled={exporting || loading}>
+              <Download className="mr-2 h-4 w-4" aria-hidden />
+              {exporting ? "Exporting…" : "Export (current view)"}
+            </Button>
+            <Button variant="outline" onClick={load} disabled={loading}>
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden />
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={exportCurrentView} disabled={exporting || loading}>
-            <Download className="h-4 w-4 mr-2" />
-            {exporting ? "Exporting…" : "Export (current view)"}
-          </Button>
-          <Button size="sm" variant="outline" onClick={load} disabled={loading}>
-            <RefreshCw className="h-4 w-4 mr-2" />
-            Refresh
-          </Button>
-        </div>
-      </div>
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Current view">
+        <StatTile label="Package revenue (current view)" value={formatKes(stats.total)} hint={`${stats.count.toLocaleString("en-KE")} payments`} />
+        <StatTile label="Paid" value={stats.successCount.toLocaleString("en-KE")} hint={formatKes(stats.successTotal)} />
+        <StatTile label="Waiting for M-PESA" value={stats.pendingCount.toLocaleString("en-KE")} hint="Not completed yet" />
+        <StatTile label="Expired" value={stats.expiredCount.toLocaleString("en-KE")} hint="Timed out or cancelled" />
+      </section>
 
-      {/* KPI cards (based on displayed rows) */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-        <Card className="rounded-xl2">
-          <CardContent className="p-4">
-            <div className="text-xs text-gray-500">Revenue (current view)</div>
-            <div className="text-xl font-semibold mt-1">{formatKes(stats.total)}</div>
-            <div className="text-xs text-gray-500 mt-1">{stats.count.toLocaleString()} payments</div>
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-xl2">
-          <CardContent className="p-4">
-            <div className="text-xs text-gray-500">Successful</div>
-            <div className="text-xl font-semibold mt-1">{stats.successCount.toLocaleString()}</div>
-            <div className="text-xs text-gray-500 mt-1">{formatKes(stats.successTotal)}</div>
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-xl2">
-          <CardContent className="p-4">
-            <div className="text-xs text-gray-500">Pending</div>
-            <div className="text-xl font-semibold mt-1">{stats.pendingCount.toLocaleString()}</div>
-            <div className="text-xs text-gray-500 mt-1">Awaiting completion</div>
-          </CardContent>
-        </Card>
-
-        <Card className="rounded-xl2">
-          <CardContent className="p-4">
-            <div className="text-xs text-gray-500">Expired</div>
-            <div className="text-xl font-semibold mt-1">{stats.expiredCount.toLocaleString()}</div>
-            <div className="text-xs text-gray-500 mt-1">Timed out / cancelled</div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <Card className="rounded-xl2">
-        <CardContent className="p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="h-4 w-4 text-gray-500" />
-              <div className="font-semibold">Filters</div>
-              <Badge variant="outline" className="rounded-full text-xs">
-                Client mode
-              </Badge>
-            </div>
-
-            <div className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={clearFilters}>
-                Clear
-              </Button>
-            </div>
+      <DataTable
+        caption="Package payments"
+        rows={displayed}
+        columns={cols}
+        rowKey={(p) => p.id}
+        loading={loading}
+        pageSize={Math.max(pageSize, 100)}
+        toolbarStart={
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+              <Search className="h-4 w-4 text-[#5F6673]" aria-hidden />
+              <span className="sr-only">Search payments</span>
+              <Input placeholder="Lister email, receipt, method or id" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            </label>
+            <select aria-label="Filter by payment method" value={method} onChange={(e) => setMethod(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+              <option value="ALL">All methods</option>
+              {methods.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <Input type="date" aria-label="From date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-9 w-auto" />
+            <Input type="date" aria-label="To date" value={to} onChange={(e) => setTo(e.target.value)} className="h-9 w-auto" />
+            <select
+              aria-label="Sort"
+              value={sort ? `${String(sort.field)}:${sort.dir}` : "createdAt:desc"}
+              onChange={(e) => {
+                const [field, dir] = e.target.value.split(":") as [keyof Payment, "asc" | "desc"];
+                setSort({ field, dir });
+              }}
+              className="h-9 rounded-lg border border-input bg-white px-2 text-sm"
+            >
+              <option value="createdAt:desc">Newest first</option>
+              <option value="createdAt:asc">Oldest first</option>
+              <option value="amount:desc">Largest amount</option>
+              <option value="amount:asc">Smallest amount</option>
+            </select>
+            <Button size="sm" variant="ghost" onClick={clearFilters}>
+              Clear filters
+            </Button>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
-            <div className="md:col-span-2">
-              <div className="text-xs text-gray-500 mb-1">Search</div>
-              <div className="relative">
-                <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
-                  placeholder="User email, txn code, method, id…"
-                  className="pl-9"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Status</div>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
-                className="border rounded-md px-3 py-2 w-full"
-              >
-                <option value="ALL">All</option>
-                <option value="SUCCESS">SUCCESS</option>
-                <option value="PENDING">PENDING</option>
-                <option value="EXPIRED">EXPIRED</option>
-              </select>
-            </div>
-
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Method</div>
-              <select
-                value={method}
-                onChange={(e) => setMethod(e.target.value)}
-                className="border rounded-md px-3 py-2 w-full"
-              >
-                <option value="ALL">All</option>
-                {methods.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <div className="text-xs text-gray-500 mb-1">From</div>
-                <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              </div>
-              <div>
-                <div className="text-xs text-gray-500 mb-1">To</div>
-                <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-            <div className="text-xs text-gray-500">
-              Tip: Filters apply instantly. Export downloads only the current table view.
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-gray-500">Rows</span>
-              <select
-                value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value))}
-                className="border rounded-md px-2 py-1.5 text-sm"
-              >
+        }
+        filterLabel="Payment status"
+        filters={[
+          { value: "ALL", label: "All" },
+          { value: "SUCCESS", label: "Paid" },
+          { value: "PENDING", label: "Waiting" },
+          { value: "EXPIRED", label: "Expired" },
+        ]}
+        filter={status}
+        onFilter={setStatus}
+        empty={<EmptyState title="No payments match" />}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Page <b>{page}</b> of <b>{totalPages}</b> · {filteredCountClient.toLocaleString("en-KE")} payments
+            </span>
+            <span className="flex items-center gap-2">
+              <label htmlFor="pay-rows">Rows</label>
+              <select id="pay-rows" value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="h-8 rounded-md border border-input bg-white px-2 text-sm">
                 {[10, 25, 50, 100].map((n) => (
                   <option key={n} value={n}>
                     {n}
                   </option>
                 ))}
               </select>
-            </div>
+              <Button size="sm" variant="outline" disabled={!canPrev} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                <ChevronLeft className="mr-1 h-4 w-4" aria-hidden /> Previous
+              </Button>
+              <Button size="sm" variant="outline" disabled={!canNext} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                Next <ChevronRight className="ml-1 h-4 w-4" aria-hidden />
+              </Button>
+            </span>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Table + pagination */}
-      <Card className="rounded-xl2 overflow-hidden">
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="p-6 text-sm text-gray-600">Loading payments…</div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-brand-gray/60">
-                    <TableHead className="cursor-pointer" onClick={() => toggleSort("createdAt")}>
-                      Created{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("createdAt")}
-                      </span>
-                    </TableHead>
-                    <TableHead className="cursor-pointer" onClick={() => toggleSort("id")}>
-                      User{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("id")}
-                      </span>
-                    </TableHead>
-                    <TableHead className="cursor-pointer" onClick={() => toggleSort("method")}>
-                      Method{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("method")}
-                      </span>
-                    </TableHead>
-                    <TableHead className="cursor-pointer" onClick={() => toggleSort("status")}>
-                      Status{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("status")}
-                      </span>
-                    </TableHead>
-                    <TableHead className="cursor-pointer text-right" onClick={() => toggleSort("amount")}>
-                      Amount{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("amount")}
-                      </span>
-                    </TableHead>
-                    <TableHead className="cursor-pointer" onClick={() => toggleSort("transactionCode")}>
-                      Txn Code{" "}
-                      <span className="inline-flex items-center">
-                        <ArrowUpDown className="h-3.5 w-3.5 ml-1 opacity-60" />
-                        {sortIndicator("transactionCode")}
-                      </span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-
-                <TableBody>
-                  {displayed.map((p) => (
-                    <TableRow key={p.id} className="hover:bg-brand-gray/50">
-                      <TableCell className="whitespace-nowrap">
-                        <div className="text-sm font-medium text-gray-900">
-                          {new Date(p.createdAt).toLocaleDateString()}
-                        </div>
-                        <div className="text-xs text-gray-500">{new Date(p.createdAt).toLocaleTimeString()}</div>
-                      </TableCell>
-
-                      <TableCell className="min-w-[220px]">
-                        <div className="text-sm font-medium">{p.user?.email ?? "—"}</div>
-                        <div className="text-xs text-gray-500 font-mono truncate max-w-[260px]" title={p.id}>
-                          {p.id}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="whitespace-nowrap">
-                        {p.method ? (
-                          <Badge variant="outline" className="rounded-full">
-                            {p.method}
-                          </Badge>
-                        ) : (
-                          <span className="text-gray-500">—</span>
-                        )}
-                      </TableCell>
-
-                      <TableCell className="whitespace-nowrap">
-                        <span
-                          className={cx(
-                            "inline-flex items-center px-2 py-0.5 text-xs rounded-full border",
-                            statusBadge(p.status)
-                          )}
-                        >
-                          {p.status}
-                        </span>
-                      </TableCell>
-
-                      <TableCell className="text-right font-semibold whitespace-nowrap">
-                        {formatKes(p.amount)}
-                      </TableCell>
-
-                      <TableCell className="font-mono text-xs whitespace-nowrap">{p.transactionCode ?? "—"}</TableCell>
-                    </TableRow>
-                  ))}
-
-                  {!displayed.length && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-center text-gray-500 py-10">
-                        <div className="font-medium">No payments match your filters</div>
-                        <div className="text-xs mt-1">Try clearing filters or adjusting dates.</div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-
-              {/* Pagination */}
-              <div className="p-3 text-xs text-gray-600 border-t bg-white flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  Page <b>{page}</b> of <b>{totalPages}</b>{" "}
-                  <span className="text-gray-500">·</span>{" "}
-                  Filtered total: <b>{filteredCountClient.toLocaleString()}</b>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canPrev}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  >
-                    <ChevronLeft className="h-4 w-4 mr-1" />
-                    Prev
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canNext}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  >
-                    Next
-                    <ChevronRight className="h-4 w-4 ml-1" />
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        }
+      />
     </section>
   );
 }

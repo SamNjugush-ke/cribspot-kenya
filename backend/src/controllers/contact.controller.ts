@@ -1,9 +1,11 @@
+import { logError } from "../lib/http/serverError";
 import { Request, Response } from "express";
+import { env } from "../config/env";
 import dns from "node:dns/promises";
 import { sendMail } from "../utils/mailer";
 
-const CONTACT_EMAIL = process.env.CONTACT_FORM_TO || "info@cribspot.co.ke";
-const APP_BASE_URL = process.env.APP_BASE_URL || process.env.PUBLIC_BASE_URL || "http://localhost:3000";
+const CONTACT_EMAIL = env.CONTACT_FORM_TO || "info@cribspot.co.ke";
+const APP_BASE_URL = env.APP_BASE_URL || env.PUBLIC_BASE_URL || "http://localhost:3000";
 
 const CATEGORY_LABELS: Record<string, string> = {
   general: "General Inquiry",
@@ -98,10 +100,11 @@ export async function validateContactEmail(req: Request, res: Response) {
     const email = normalizeEmail(req.body?.email);
     const result = await validateEmailDeliverability(email);
     return res.status(result.valid ? 200 : 400).json(result);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    logError("[contact] email check failed", error);
     return res.status(500).json({
       valid: false,
-      message: error?.message || "Could not validate email right now.",
+      message: "Could not validate the email address right now. Please try again.",
     });
   }
 }
@@ -182,10 +185,11 @@ export async function submitContactForm(req: Request, res: Response) {
       ok: true,
       message: "Your message has been sent. We will get back to you shortly.",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    logError("[contact] send failed", error);
     return res.status(500).json({
       ok: false,
-      message: error?.message || "Failed to send contact message.",
+      message: "Your message could not be sent right now. Please try again.",
     });
   }
 }

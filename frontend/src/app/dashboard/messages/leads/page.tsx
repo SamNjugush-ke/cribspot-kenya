@@ -1,102 +1,89 @@
-"use client";
+'use client';
+// frontend/src/app/dashboard/messages/leads/page.tsx — a lister's leads (W4-B5, W7i Inbox archetype): the rental
+// enquiries as an inbox, how often visitors revealed the phone number or email on each rental (T-033,
+// GET /properties/mine/contact-reveals), and the leads per rental.
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import Guard from '@/components/auth/Guard';
+import { apiGet } from '@/lib/api';
+import { Button } from '@/components/ui/button';
+import { DataTable, EmptyState, PageHeader, StatTile, TileSkeleton, type Column } from '@/components/dashboard/blocks';
+import Inbox from '@/components/messages/Inbox';
 
-import { useEffect, useState } from "react";
-import { apiGet } from "@/lib/api";
+type Leads = { total: number; last30Days: number; phone: number; email: number; byListing: { propertyId: string; title: string; total: number }[] };
+type Row = Leads['byListing'][number];
 
-type Lead = {
-  id: string;
-  name: string;
-  email?: string | null;
-  phone?: string | null;
-  propertyId?: string | null;
-  createdAt: string;
-};
-
-function pickArray(payload: any): any[] {
-  if (Array.isArray(payload)) return payload;
-  if (payload && Array.isArray(payload.items)) return payload.items;
-  if (payload && Array.isArray(payload.data)) return payload.data;
-  if (payload && Array.isArray(payload.leads)) return payload.leads;
-  return [];
-}
-
-async function fetchLeads(): Promise<Lead[]> {
-  // Try a few likely endpoints (without breaking the UI if one doesn't exist)
-  const tries = ["/leads", "/properties/leads", "/leads/mine"];
-
-  for (const path of tries) {
-    const res = await apiGet<any>(path, { cache: "no-store" });
-    if (res.ok) {
-      const arr = pickArray(res.data);
-      return (arr || []) as Lead[];
-    }
-  }
-
-  // None worked
-  return [];
-}
+const cols: Column<Row>[] = [
+  {
+    key: 'title',
+    header: 'Rental',
+    cell: (l) => (
+      <Link href={`/rentals/${l.propertyId}`} className="font-semibold hover:text-[#004AAD] hover:underline">
+        {l.title}
+      </Link>
+    ),
+  },
+  { key: 'total', header: 'Leads', className: 'text-right', cell: (l) => <strong>{l.total}</strong> },
+];
 
 export default function LeadsPage() {
-  const [leads, setLeads] = useState<Lead[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
-
+  const [d, setD] = useState<Leads | null>(null);
+  const [err, setErr] = useState(false);
   useEffect(() => {
-    (async () => {
-      try {
-        setErr(null);
-        const data = await fetchLeads();
-        setLeads(Array.isArray(data) ? data : []);
-        if (!data.length) {
-          // If leads endpoint(s) don't exist, we keep UI calm but hint in console.
-          // (No build break, no runtime crash.)
-          console.warn("[LeadsPage] No leads returned. Ensure backend has /api/leads (or /api/properties/leads).");
-        }
-      } catch (e: any) {
-        setErr(e?.message || "Failed to load leads");
-        setLeads([]);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    apiGet<Leads>('/properties/mine/contact-reveals').then((r) => (r.ok && r.data ? setD(r.data) : setErr(true)));
   }, []);
-
   return (
-    <div className="border rounded-xl bg-white p-4">
-      <h2 className="font-semibold mb-3">Leads</h2>
+    <Guard allowed={['LISTER']}>
+      <div className="space-y-5">
+        <PageHeader
+          title="Leads"
+          description="Each time a visitor reveals your phone number or email on a rental, it counts as a lead. Messages from visitors about your rentals are below."
+          actions={
+            <Button variant="outline" asChild>
+              <Link href="/dashboard/messages">All messages</Link>
+            </Button>
+          }
+        />
+        {err ? (
+          <p className="rounded-[18px] border border-[#E8EBF0] bg-white p-6 text-center">We could not load your leads. Please refresh the page.</p>
+        ) : !d ? (
+          <div className="grid gap-3 sm:grid-cols-4">
+            {Array.from({ length: 4 }, (_, i) => (
+              <TileSkeleton key={i} />
+            ))}
+          </div>
+        ) : (
+          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Leads">
+            <StatTile label="All leads" value={String(d.total)} />
+            <StatTile label="Last 30 days" value={String(d.last30Days)} />
+            <StatTile label="Phone reveals" value={String(d.phone)} />
+            <StatTile label="Email reveals" value={String(d.email)} />
+          </section>
+        )}
 
-      {loading ? (
-        <div className="text-sm text-gray-500">Loading…</div>
-      ) : err ? (
-        <div className="text-sm text-red-600">{err}</div>
-      ) : leads.length ? (
-        <div className="overflow-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-gray-600 border-b">
-                <th className="py-2 pr-3">Name</th>
-                <th className="py-2 pr-3">Email</th>
-                <th className="py-2 pr-3">Phone</th>
-                <th className="py-2 pr-3">Property</th>
-                <th className="py-2 pr-3">Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leads.map((l) => (
-                <tr key={l.id} className="border-b last:border-0">
-                  <td className="py-2 pr-3">{l.name}</td>
-                  <td className="py-2 pr-3">{l.email || "—"}</td>
-                  <td className="py-2 pr-3">{l.phone || "—"}</td>
-                  <td className="py-2 pr-3">{l.propertyId || "—"}</td>
-                  <td className="py-2 pr-3">{new Date(l.createdAt).toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="text-sm text-gray-500">No leads yet.</div>
-      )}
-    </div>
+        <Inbox title="Rental enquiries" fixedFilter="RENTALS" allowNew={false} />
+
+        {d ? (
+          <DataTable
+            caption="Leads per rental"
+            rows={d.byListing}
+            columns={cols}
+            rowKey={(l) => l.propertyId}
+            toolbarStart={<h2 className="text-base font-bold text-[#00214F]">Leads per rental</h2>}
+            empty={
+              <EmptyState
+                title="No leads yet"
+                text="Published rentals with good photos get more visitors."
+                action={
+                  <Button variant="outline" asChild>
+                    <Link href="/dashboard/lister/listings">Manage rentals</Link>
+                  </Button>
+                }
+              />
+            }
+          />
+        ) : null}
+      </div>
+    </Guard>
   );
 }

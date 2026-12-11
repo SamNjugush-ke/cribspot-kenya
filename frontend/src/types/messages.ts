@@ -28,11 +28,18 @@ export type Thread = {
   type: "DIRECT" | "SUPPORT" | "GROUP" | "BROADCAST";
   subject?: string | null;
   propertyId?: string | null;
+  stayListingId?: string | null;
+  reservationId?: string | null;
   createdAt: string;
   updatedAt: string;
   participants: Participant[];
   messages?: Message[];
   unread?: number;
+  /** W5 CF-5 (GET /messages/threads/:id): older messages exist; and the conversation's context. */
+  hasMore?: boolean;
+  property?: { id: string; title: string } | null;
+  stayListing?: { id: string; slug: string; title: string } | null;
+  reservation?: { id: string; code: string; guestId: string; hostId: string } | null;
 };
 
 export type ThreadsResponse = Thread[];

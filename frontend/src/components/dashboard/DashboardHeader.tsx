@@ -1,586 +1,229 @@
 "use client";
-
+// frontend/src/components/dashboard/DashboardHeader.tsx — the dashboard top bar (W7e, A-65; approved design
+// docs/design/dashboards/): page search with a Ctrl K command palette over the menu items the user can see (in
+// the console it also jumps to a booking code, resolved by GET /api/admin/reservations?code=), the notifications
+// bell with the unread dot, and the user menu (My settings, Switch to public site, Sign out). Below 1024 px it also
+// shows the logo (the sidebar is hidden there). Impersonation keeps its banner and "Revert" (W2a).
 import Link from "next/link";
-import { useMemo, useEffect, useState } from "react";
+import Image from "next/image";
+import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-
-import type { Role } from "@/types/user";
-import { API_BASE } from "@/lib/api";
-
+import { Bell, ChevronDown, ExternalLink, LogOut, Search, Settings, Shield, Undo2, UserRound } from "lucide-react";
+import type { Role } from "@/components/dashboard/nav";
+import { apiGet } from "@/lib/api";
+import { roleName, settingsFor } from "@/lib/routes";
+import { useSessionUser } from "@/lib/session";
+import { NotificationsAPI } from "@/components/messages/api";
+import { useDashNav } from "@/components/Sidebar";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-
-import {
-  ChevronDown,
-  Home,
-  LayoutDashboard,
-  LogOut,
-  Mail,
-  Menu,
-  MessageSquare,
-  Search,
-  Shield,
-  Undo2,
-  User,
-  X,
-} from "lucide-react";
-
-import NotificationsBell from "@/components/NotificationsBell";
-import { MessagesAPI } from "@/components/messages/api";
-
-type StoredUser = { id: string; name?: string | null; email: string; role?: string };
-type MeResp = { user?: StoredUser };
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 const AUTH_EVENT = "rk:auth";
 const USER_KEY = "rk_user";
+const IMPERSONATION_KEYS = ["rk_token_impersonator", "rk_impersonated_user", "rk_impersonator_user", "rk_impersonator_token", "rk_impersonating"];
 
+function notifyAuthChanged() {
+  window.dispatchEvent(new Event(AUTH_EVENT));
+}
+function clearAllAuth() {
+  for (const k of ["rk_token", USER_KEY, ...IMPERSONATION_KEYS, "rk_last_activity", "rk_last_me_check"]) localStorage.removeItem(k);
+}
 function safeJson<T>(raw: string | null): T | null {
-  if (!raw) return null;
   try {
-    return JSON.parse(raw) as T;
+    return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
   }
 }
+const CODE = /^CS-[A-Z0-9]{6}$/i;
 
-function authHeaders(t?: string | null): HeadersInit {
-  return t ? { Authorization: `Bearer ${t}` } : {};
-}
-
-function initials(nameOrEmail?: string | null) {
-  const s = (nameOrEmail || "U").trim();
-  const parts = s.includes("@") ? s.split("@")[0].split(".") : s.split(" ");
-  const a = parts[0]?.[0] ?? "U";
-  const b = parts[1]?.[0] ?? "";
-  return (a + b).toUpperCase();
-}
-
-function roleHome(role?: string | null) {
-  const r = String(role || "").toUpperCase();
-  if (r === "SUPER_ADMIN") return "/dashboard/super";
-  if (r === "ADMIN") return "/dashboard/admin";
-  if (r === "EDITOR") return "/dashboard/editor";
-  if (r === "AGENT") return "/dashboard/agent";
-  if (r === "LISTER") return "/dashboard/lister";
-  if (r === "RENTER") return "/dashboard/renter";
-  return "/dashboard";
-}
-
-function titleFromPath(pathname: string) {
-  const parts = pathname.split("/").filter(Boolean);
-  const last = parts[parts.length - 1] || "dashboard";
-  const nice = last.replace(/-/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
-  if (["super", "admin", "lister", "renter", "agent", "editor"].includes(last)) return "Overview";
-  return nice;
-}
-
-function notifyAuthChanged() {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new Event(AUTH_EVENT));
-}
-
-function clearAllAuth() {
-  if (typeof window === "undefined") return;
-
-  localStorage.removeItem("rk_token");
-  localStorage.removeItem(USER_KEY);
-
-  localStorage.removeItem("rk_token_impersonator");
-  localStorage.removeItem("rk_impersonated_user");
-  localStorage.removeItem("rk_impersonator_user");
-  localStorage.removeItem("rk_impersonator_token");
-  localStorage.removeItem("rk_impersonating");
-
-  localStorage.removeItem("rk_last_activity");
-  localStorage.removeItem("rk_last_me_check");
-}
-
-export default function DashboardHeader({
-  role,
-  title,
-  subtitle,
-  onQuickSearch,
-  mobileNavOpen = false,
-  onOpenMobileNav,
-  onCloseMobileNav,
-}: {
-  role: Role;
-  title?: string;
-  subtitle?: string;
-  onQuickSearch?: (q: string) => void;
-  mobileNavOpen?: boolean;
-  onOpenMobileNav?: () => void;
-  onCloseMobileNav?: () => void;
-}) {
+export default function DashboardHeader({ role }: { role: Role }) {
   const router = useRouter();
   const pathname = usePathname();
+  const user = useSessionUser();
+  const { groups, perms } = useDashNav(role);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [codeMsg, setCodeMsg] = useState<string | null>(null);
+  const [unread, setUnread] = useState(0);
+  const [impersonating, setImpersonating] = useState<{ email?: string; role?: string; original?: string } | null>(null);
 
-  const [me, setMe] = useState<StoredUser | null>(null);
-  const [loadingMe, setLoadingMe] = useState(true);
-  const [q, setQ] = useState("");
-  const [tokenState, setTokenState] = useState<string | null>(null);
-  const [impersonatorToken, setImpersonatorToken] = useState<string | null>(null);
-  const [directUnread, setDirectUnread] = useState(0);
-
-  const impersonatedUser = useMemo(
-    () =>
-      safeJson<{ id: string; email?: string; name?: string; role?: string }>(
-        typeof window !== "undefined" ? localStorage.getItem("rk_impersonated_user") : null
-      ),
-    [pathname]
-  );
-
-  const impersonatorUser = useMemo(
-    () =>
-      safeJson<{ id: string; email?: string; name?: string; role?: string }>(
-        typeof window !== "undefined" ? localStorage.getItem("rk_impersonator_user") : null
-      ),
-    [pathname]
-  );
-
-  const isImpersonating = !!impersonatorToken;
-
+  // Ctrl K / ⌘K opens the palette.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const sync = () => {
-      setTokenState(localStorage.getItem("rk_token"));
-      setImpersonatorToken(localStorage.getItem("rk_token_impersonator"));
-    };
-
-    sync();
-
-    const onAuth = () => sync();
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === "rk_token" || e.key === "rk_token_impersonator" || e.key === USER_KEY) {
-        sync();
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpen((v) => !v);
       }
     };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
-    window.addEventListener(AUTH_EVENT, onAuth as any);
-    window.addEventListener("storage", onStorage);
-
-    return () => {
-      window.removeEventListener(AUTH_EVENT, onAuth as any);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, [pathname]);
-
+  // The unread dot: the existing count, read on load and every minute.
   useEffect(() => {
-    let alive = true;
-
-    const hydrateFromStorage = () => {
-      const stored = safeJson<StoredUser>(
-        typeof window !== "undefined" ? localStorage.getItem(USER_KEY) : null
-      );
-      if (alive && stored?.email) setMe(stored);
-    };
-
-    (async () => {
-      try {
-        setLoadingMe(true);
-
-        if (!tokenState) {
-          setMe(null);
-          hydrateFromStorage();
-          return;
-        }
-
-        const res = await fetch(`${API_BASE}/auth/me`, { headers: authHeaders(tokenState) });
-        if (!res.ok) {
-          hydrateFromStorage();
-          return;
-        }
-
-        const json = (await res.json().catch(() => null)) as MeResp | null;
-        if (!alive) return;
-
-        const user = json?.user ?? null;
-
-        if (user?.email) {
-          if (!user.name) {
-            const stored = safeJson<StoredUser>(
-              typeof window !== "undefined" ? localStorage.getItem(USER_KEY) : null
-            );
-            setMe({ ...user, name: user.name ?? stored?.name ?? null });
-          } else {
-            setMe(user);
-          }
-        } else {
-          setMe(null);
-          hydrateFromStorage();
-        }
-      } catch {
-        if (!alive) return;
-        setMe(null);
-        hydrateFromStorage();
-      } finally {
-        if (alive) setLoadingMe(false);
-      }
-    })();
-
+    let live = true;
+    const read = () => NotificationsAPI.unreadCount().then((n) => live && setUnread(Number(n) || 0)).catch(() => undefined);
+    read();
+    const t = setInterval(read, 60_000);
     return () => {
-      alive = false;
-    };
-  }, [pathname, tokenState]);
-
-  useEffect(() => {
-    let alive = true;
-
-    async function loadUnread() {
-      try {
-        if (!tokenState) {
-          if (alive) setDirectUnread(0);
-          return;
-        }
-        const c = await MessagesAPI.unreadCount("DIRECT");
-        if (alive) setDirectUnread(c || 0);
-      } catch {
-        if (alive) setDirectUnread(0);
-      }
-    }
-
-    loadUnread();
-    const t = setInterval(loadUnread, 25000);
-    return () => {
-      alive = false;
+      live = false;
       clearInterval(t);
     };
-  }, [tokenState, pathname]);
+  }, []);
 
-  const computedTitle = title || titleFromPath(pathname || "/dashboard");
-  const computedSubtitle =
-    subtitle ||
-    (role === "SUPER_ADMIN" || role === "ADMIN"
-      ? "Admin tools, moderation, exports and controls."
-      : "Your workspace — tasks, messages and activity.");
+  useEffect(() => {
+    if (!localStorage.getItem("rk_token_impersonator")) return setImpersonating(null);
+    const who = safeJson<{ email?: string; role?: string }>(localStorage.getItem("rk_impersonated_user"));
+    const orig = safeJson<{ email?: string }>(localStorage.getItem("rk_impersonator_user"));
+    setImpersonating({ email: who?.email, role: who?.role, original: orig?.email });
+  }, [pathname]);
 
-  const canImpersonateUI = role === "SUPER_ADMIN" || role === "ADMIN";
+  const canJumpToCode = (role === "SUPER_ADMIN" || role === "ADMIN") && !!perms && (perms.all || perms.list.includes("VIEW_ALL_RESERVATIONS"));
+  const looksLikeCode = canJumpToCode && CODE.test(query.trim());
 
-  const doLogout = () => {
-    if (typeof window === "undefined") return;
+  const go = (href: string) => {
+    setOpen(false);
+    setQuery("");
+    router.push(href);
+  };
+  const jumpToCode = async () => {
+    setCodeMsg(null);
+    const code = query.trim().toUpperCase();
+    const r = await apiGet<{ items?: { id: string }[] }>("/admin/reservations", { params: { code } });
+    const id = r.ok ? r.data?.items?.[0]?.id : undefined;
+    if (id) go(`/dashboard/super/bnb/reservations/${id}`);
+    else setCodeMsg(`No booking with the code ${code}.`);
+  };
+
+  const signOut = () => {
     clearAllAuth();
     notifyAuthChanged();
     router.replace("/login");
   };
-
-  const revertImpersonation = () => {
-    if (typeof window === "undefined") return;
+  const revert = () => {
     const original = localStorage.getItem("rk_token_impersonator");
     if (!original) return;
-
     localStorage.setItem("rk_token", original);
-
-    localStorage.removeItem("rk_token_impersonator");
-    localStorage.removeItem("rk_impersonated_user");
-    localStorage.removeItem("rk_impersonator_user");
-    localStorage.removeItem("rk_impersonator_token");
-    localStorage.removeItem("rk_impersonating");
-
+    for (const k of IMPERSONATION_KEYS) localStorage.removeItem(k);
     localStorage.removeItem(USER_KEY);
     notifyAuthChanged();
-
-    window.location.href = roleHome("SUPER_ADMIN");
+    window.location.href = "/dashboard/super";
   };
 
-  const submitSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const needle = q.trim();
-    if (!needle) return;
-
-    if (onQuickSearch) {
-      onQuickSearch(needle);
-    } else {
-      if (role === "SUPER_ADMIN" || role === "ADMIN") {
-        router.push(
-          `/dashboard/${role === "SUPER_ADMIN" ? "super" : "admin"}/users?q=${encodeURIComponent(needle)}`
-        );
-      } else {
-        router.push(`/dashboard/messages`);
-      }
-    }
-
-    setQ("");
-  };
+  const name = user?.name?.trim() || user?.email || "Account";
+  const palette = useMemo(() => groups.map((g, i) => ({ heading: g.heading ?? (i === 0 ? "Go to" : "More"), items: g.items })), [groups]);
 
   return (
-    <div className="space-y-3">
-      {isImpersonating && (
-        <div className="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-start gap-2 text-sm text-red-700">
-            <Shield className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="min-w-0">
-              <div className="font-semibold">Impersonating</div>
-              <div className="truncate">
-                {impersonatedUser?.email || me?.email || "user"}
-                {impersonatedUser?.role ? ` (${impersonatedUser.role})` : ""}
-                {impersonatorUser?.email ? ` · Original: ${impersonatorUser.email}` : ""}
-              </div>
-            </div>
+    <>
+      {impersonating ? (
+        <div className="flex flex-col gap-3 border-b border-red-200 bg-red-50 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-start gap-2 text-sm text-red-800">
+            <Shield className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              <strong>Impersonating</strong> {impersonating.email || name}
+              {impersonating.role ? ` (${roleName(impersonating.role)})` : ""}
+              {impersonating.original ? ` · Original: ${impersonating.original}` : ""}
+            </span>
           </div>
-
-          {canImpersonateUI && (
-            <Button
-              size="sm"
-              className="bg-red-600 text-white hover:bg-red-700 self-start sm:self-auto"
-              onClick={revertImpersonation}
-            >
-              <Undo2 className="h-4 w-4" />
-              Revert
-            </Button>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              onClick={mobileNavOpen ? onCloseMobileNav : onOpenMobileNav}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-white text-gray-700 shadow-sm md:hidden"
-              aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
-            >
-              {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            </button>
-
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl2 bg-brand-blue/10 font-bold text-brand-blue ring-1 ring-brand-blue/20">
-              {initials(me?.name || me?.email || "U")}
-            </div>
-
-            <div className="min-w-0">
-              <div className="truncate text-base font-semibold text-gray-900 sm:text-lg">
-                {computedTitle}
-              </div>
-              <div className="line-clamp-2 text-xs text-gray-500 sm:text-sm">
-                {computedSubtitle}
-              </div>
-            </div>
-          </div>
-
-          <div className="hidden lg:flex lg:items-center lg:gap-2 lg:pl-4">
-            <Link href="/">
-              <Button variant="outline" className="rounded-xl2">
-                <Home className="h-4 w-4" />
-                Home
-              </Button>
-            </Link>
-
-            <Link href="/dashboard/messages">
-              <Button variant="outline" className="rounded-xl2">
-                <MessageSquare className="h-4 w-4" />
-                Messages
-                {directUnread > 0 ? (
-                  <Badge className="ml-1 rounded-full px-2 py-0.5">{directUnread}</Badge>
-                ) : null}
-              </Button>
-            </Link>
-
-            <NotificationsBell />
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button className="max-w-[220px] rounded-xl2 bg-brand-blue text-white hover:bg-brand-sky">
-                  <User className="h-4 w-4 shrink-0" />
-                  <span className="truncate">
-                    {loadingMe ? "Loading…" : me ? me.name || me.email || "Account" : "Account"}
-                  </span>
-                  <ChevronDown className="h-4 w-4 shrink-0 opacity-90" />
-                </Button>
-              </DropdownMenuTrigger>
-
-              <DropdownMenuContent align="end" className="w-[320px] max-w-[calc(100vw-2rem)]">
-                <DropdownMenuLabel className="space-y-1">
-                  <div className="truncate font-semibold">{me?.name || "Account"}</div>
-                  <div className="flex items-center gap-1 text-xs text-gray-600">
-                    <Mail className="h-3.5 w-3.5" />
-                    <span className="truncate">{me?.email || "—"}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <Badge className="rounded-full bg-brand-gray text-brand-black">{role}</Badge>
-                    {isImpersonating ? (
-                      <Badge className="rounded-full border border-red-200 bg-red-100 text-red-700">
-                        Impersonating
-                      </Badge>
-                    ) : (
-                      <Badge className="rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700">
-                        Normal
-                      </Badge>
-                    )}
-                  </div>
-                </DropdownMenuLabel>
-
-                <DropdownMenuSeparator />
-
-                <DropdownMenuItem asChild>
-                  <Link href={roleHome(role)} className="cursor-pointer">
-                    <LayoutDashboard className="mr-2 h-4 w-4" />
-                    Dashboard home
-                  </Link>
-                </DropdownMenuItem>
-
-                <DropdownMenuItem asChild>
-                  <Link href="/dashboard/profile" className="cursor-pointer">
-                    <User className="mr-2 h-4 w-4" />
-                    Profile
-                  </Link>
-                </DropdownMenuItem>
-
-                <DropdownMenuItem asChild>
-                  <Link href="/dashboard/notifications" className="cursor-pointer">
-                    <MessageSquare className="mr-2 h-4 w-4" />
-                    Notifications
-                  </Link>
-                </DropdownMenuItem>
-
-                {canImpersonateUI && isImpersonating && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      className="text-red-700 focus:text-red-700"
-                      onClick={revertImpersonation}
-                    >
-                      <Undo2 className="mr-2 h-4 w-4" />
-                      Revert impersonation
-                    </DropdownMenuItem>
-                  </>
-                )}
-
-                <DropdownMenuSeparator />
-
-                <DropdownMenuItem onClick={doLogout} className="text-red-600 focus:text-red-600">
-                  <LogOut className="mr-2 h-4 w-4" />
-                  Logout
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-
-        <form onSubmit={submitSearch} className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <Input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={role === "SUPER_ADMIN" || role === "ADMIN" ? "Quick search users…" : "Search…"}
-              className="h-11 rounded-xl2 pl-9"
-            />
-          </div>
-
-          <Button type="submit" className="h-11 rounded-xl2 bg-brand-blue px-4 text-white hover:bg-brand-sky sm:px-5">
-            Go
+          <Button size="sm" className="self-start bg-red-700 text-white hover:bg-red-800 sm:self-auto" onClick={revert}>
+            <Undo2 className="h-4 w-4" aria-hidden /> Revert
           </Button>
-        </form>
-
-        <div className="flex flex-wrap items-center gap-2 lg:hidden">
-          <Link href="/">
-            <Button variant="outline" className="rounded-xl2">
-              <Home className="h-4 w-4" />
-              <span className="hidden xs:inline">Home</span>
-            </Button>
-          </Link>
-
-          <Link href="/dashboard/messages">
-            <Button variant="outline" className="rounded-xl2">
-              <MessageSquare className="h-4 w-4" />
-              Messages
-              {directUnread > 0 ? (
-                <Badge className="ml-1 rounded-full px-2 py-0.5">{directUnread}</Badge>
-              ) : null}
-            </Button>
-          </Link>
-
-          <NotificationsBell />
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button className="max-w-full rounded-xl2 bg-brand-blue text-white hover:bg-brand-sky">
-                <User className="h-4 w-4 shrink-0" />
-                <span className="max-w-[120px] truncate sm:max-w-[180px]">
-                  {loadingMe ? "Loading…" : me ? me.name || me.email || "Account" : "Account"}
-                </span>
-                <ChevronDown className="h-4 w-4 shrink-0 opacity-90" />
-              </Button>
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="end" className="w-[320px] max-w-[calc(100vw-1rem)]">
-              <DropdownMenuLabel className="space-y-1">
-                <div className="truncate font-semibold">{me?.name || "Account"}</div>
-                <div className="flex items-center gap-1 text-xs text-gray-600">
-                  <Mail className="h-3.5 w-3.5" />
-                  <span className="truncate">{me?.email || "—"}</span>
-                </div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <Badge className="rounded-full bg-brand-gray text-brand-black">{role}</Badge>
-                  {isImpersonating ? (
-                    <Badge className="rounded-full border border-red-200 bg-red-100 text-red-700">
-                      Impersonating
-                    </Badge>
-                  ) : (
-                    <Badge className="rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700">
-                      Normal
-                    </Badge>
-                  )}
-                </div>
-              </DropdownMenuLabel>
-
-              <DropdownMenuSeparator />
-
-              <DropdownMenuItem asChild>
-                <Link href={roleHome(role)} className="cursor-pointer">
-                  <LayoutDashboard className="mr-2 h-4 w-4" />
-                  Dashboard home
-                </Link>
-              </DropdownMenuItem>
-
-              <DropdownMenuItem asChild>
-                <Link href="/dashboard/profile" className="cursor-pointer">
-                  <User className="mr-2 h-4 w-4" />
-                  Profile
-                </Link>
-              </DropdownMenuItem>
-
-              <DropdownMenuItem asChild>
-                <Link href="/dashboard/notifications" className="cursor-pointer">
-                  <MessageSquare className="mr-2 h-4 w-4" />
-                  Notifications
-                </Link>
-              </DropdownMenuItem>
-
-              {canImpersonateUI && isImpersonating && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-red-700 focus:text-red-700"
-                    onClick={revertImpersonation}
-                  >
-                    <Undo2 className="mr-2 h-4 w-4" />
-                    Revert impersonation
-                  </DropdownMenuItem>
-                </>
-              )}
-
-              <DropdownMenuSeparator />
-
-              <DropdownMenuItem onClick={doLogout} className="text-red-600 focus:text-red-600">
-                <LogOut className="mr-2 h-4 w-4" />
-                Logout
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
-      </div>
-    </div>
+      ) : null}
+      <header className="sticky top-0 z-30 flex h-[62px] items-center gap-3 border-b border-[#E8EBF0] bg-white px-4 lg:px-7">
+        <Link href="/" className="dash-focus flex shrink-0 items-center rounded-md lg:hidden" aria-label="CribSpot Kenya home">
+          <Image src="/logo.svg" alt="" width={96} height={32} className="h-8 w-auto" />
+        </Link>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="dash-focus hidden max-w-[480px] flex-1 items-center gap-2.5 rounded-[10px] bg-[#F4F6F9] px-3 py-[9px] text-left text-sm text-[#4A5160] md:flex"
+        >
+          <Search className="h-4 w-4" aria-hidden />
+          <span className="flex-1">{role === "SUPER_ADMIN" || role === "ADMIN" ? "Go to a page or a booking code" : "Go to a page"}</span>
+          <kbd className="rounded-md border border-[#D7DCE3] px-1.5 text-xs font-sans">Ctrl K</kbd>
+        </button>
+        <span className="flex-1" />
+        <Button type="button" variant="outline" size="icon" className="h-10 w-10 rounded-[10px] md:hidden" onClick={() => setOpen(true)} aria-label="Search the menu">
+          <Search className="h-[18px] w-[18px]" aria-hidden />
+        </Button>
+        <Link
+          href="/dashboard/notifications"
+          className="dash-focus relative grid h-10 w-10 place-items-center rounded-[10px] border border-[#E2E5EA] bg-white"
+          aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+        >
+          <Bell className="h-[18px] w-[18px]" aria-hidden />
+          {unread ? <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#D62828]" aria-hidden /> : null}
+        </Link>
+        <DropdownMenu>
+          <DropdownMenuTrigger className="dash-focus flex items-center gap-2 rounded-full border border-[#E2E5EA] py-1 pl-1 pr-2 text-sm" aria-label={`${name}, account menu`}>
+            <span className="grid h-8 w-8 place-items-center rounded-full bg-[#EAF3FE] text-[#004AAD]" aria-hidden>
+              <UserRound className="h-4 w-4" />
+            </span>
+            <span className="hidden max-w-[9rem] truncate sm:inline">{name}</span>
+            <ChevronDown className="h-4 w-4 text-[#5F6673]" aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuLabel className="font-normal">
+              <div className="truncate text-sm font-semibold">{name}</div>
+              <div className="text-xs text-[#5F6673]">{roleName(role)}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => router.push(settingsFor(role))}>
+              <Settings className="mr-2 h-4 w-4" aria-hidden /> My settings
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => router.push("/")}>
+              <ExternalLink className="mr-2 h-4 w-4" aria-hidden /> Switch to public site
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={signOut}>
+              <LogOut className="mr-2 h-4 w-4" aria-hidden /> Sign out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          setOpen(v);
+          if (!v) setCodeMsg(null);
+        }}
+      >
+        <DialogContent className="overflow-hidden p-0">
+          <DialogTitle className="sr-only">Go to a page</DialogTitle>
+          <Command>
+            <CommandInput value={query} onValueChange={setQuery} placeholder={canJumpToCode ? "Type a page name or a booking code (CS-…)" : "Type a page name"} />
+            <CommandList>
+              <CommandEmpty>{codeMsg ?? "No page with that name."}</CommandEmpty>
+              {looksLikeCode ? (
+                <CommandGroup heading="Booking">
+                  <CommandItem value={`booking ${query}`} onSelect={jumpToCode}>
+                    Open booking {query.trim().toUpperCase()}
+                  </CommandItem>
+                </CommandGroup>
+              ) : null}
+              {palette.map((g) => (
+                <CommandGroup key={g.heading} heading={g.heading}>
+                  {g.items.map((it) => (
+                    <CommandItem key={it.href + it.label} value={`${g.heading} ${it.label}`} onSelect={() => go(it.href)}>
+                      {it.label}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ))}
+            </CommandList>
+          </Command>
+          {codeMsg ? (
+            <p role="status" className="border-t px-4 py-2 text-sm text-[#B3261E]">
+              {codeMsg}
+            </p>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

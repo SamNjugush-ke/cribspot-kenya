@@ -1,16 +1,11 @@
 // src/middlewares/requireAuth.ts
-import { Request, Response, NextFunction } from "express";
-import prisma from "../utils/prisma";
+// The account must exist, not be banned, and the token must not be revoked; req.user.role is
+// replaced by the database role (T-031, src/lib/auth/freshUser.ts).
+import type { Request, Response, NextFunction } from "express";
+import { loadFreshUser } from "../lib/auth/freshUser";
 
-export async function requireAuth(req: any, res: any, next: any) {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
-
-  const dbUser = await prisma.user.findUnique({ where: { id: req.user.id } });
-  if (!dbUser) return res.status(401).json({ error: "Unauthorized" });
-
-  if (dbUser.isBanned) {
-    return res.status(403).json({ error: "Your account is currently banned from accessing the site. Please use the Contact Us page if you believe this was a mistake.", code: "ACCOUNT_BANNED" });
-  }
-
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const fresh = await loadFreshUser(req);
+  if (!fresh.ok) return res.status(fresh.status).json(fresh.body);
   next();
 }

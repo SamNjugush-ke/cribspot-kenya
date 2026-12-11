@@ -6,6 +6,7 @@ export type Role =
   | "AGENT"
   | "EDITOR";
 
+/** Every value of the backend's Prisma enum `Permission` (kept in step by backend/test/permissionCatalogue.test.ts). */
 export type Permission =
   | "ACCESS_FULL_ANALYTICS"
   | "VIEW_OWN_PERFORMANCE"
@@ -38,7 +39,21 @@ export type Permission =
   | "EDIT_ROLE_DEFINITIONS"
   | "VIEW_SYSTEM_LOGS"
   | "MAINTENANCE_BACKUPS"
-  | "SEND_ANNOUNCEMENTS";
+  | "EXPORT_DATA"
+  | "IMPERSONATE_USER"
+  | "MANAGE_SETTINGS"
+  | "VIEW_ANALYTICS"
+  | "MANAGE_USERS"
+  | "MANAGE_OWN_STAYS"
+  | "MANAGE_OWN_STAY_RESERVATIONS"
+  | "MODERATE_STAYS"
+  | "VIEW_ALL_RESERVATIONS"
+  | "RESOLVE_RESERVATION_DISPUTES"
+  | "MANAGE_PLATFORM_RULES"
+  | "PROCESS_PAYOUTS"
+  | "PROCESS_REFUNDS"
+  | "MANAGE_PLATFORM_FEES"
+  | "VIEW_LEDGER";
 
 export type RoleDefinition = {
   id: string;

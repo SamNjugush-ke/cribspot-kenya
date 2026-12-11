@@ -1,13 +1,13 @@
 'use client';
 
+import { currentRules } from '@/lib/platformRules';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { apiDelete, apiGet, apiPatch } from '@/lib/api';
+import { apiDelete, apiGet, apiPatch, apiPost } from '@/lib/api';
 import { toast } from 'sonner';
 
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
   DialogContent,
@@ -20,20 +20,19 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ImageUploader, { type ImageItem } from '@/components/listing/ImageUploader';
-import { AMENITIES, KENYA_ADMIN } from '@/lib/constants';
+import { AMENITIES, amenityLabel, KENYA_ADMIN } from '@/lib/constants';
+import { bedroomsText, plural } from '@/lib/format';
+import { DataTable, EmptyState, PageHeader, StatusPill, type Column } from '@/components/dashboard/blocks';
+import { ListingCell, ListingTabs, RowMenu } from '@/components/host/ListingTabs';
+import { useBnbEnabled } from '@/lib/hostStays';
+import { bedroomsForType, descriptionError, descriptionHint, serverProblems, UNIT_TYPE_OPTIONS, unitErrors, unitTypeGroup } from '@/lib/listingRules';
 
 import {
   AlertTriangle,
   Bath,
   BedDouble,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Loader2,
-  Pencil,
-  Search,
-  Sparkles,
-  Trash2,
   UploadCloud,
 } from 'lucide-react';
 
@@ -116,6 +115,21 @@ function toNumber(v: unknown, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** U-24: rental allowances only, from GET /me/allowances (never a total mixed with other package types). */
+async function loadRentalUsage(): Promise<UsageResponse | null> {
+  const res = await apiGet<any>('/me/allowances', { cache: 'no-store' as any });
+  if (!res.ok || !res.data?.totals) return null;
+  const t = res.data.totals;
+  const pick = (k: { remaining?: number; used?: number; granted?: number } | undefined) => ({ used: Number(k?.used ?? 0), remaining: Number(k?.remaining ?? 0), total: Number(k?.granted ?? 0) });
+  return {
+    listings: pick(t.listings),
+    featured: pick(t.featured),
+    activeCount: (res.data.packages ?? []).filter((p: any) => p?.plan?.scope !== 'BNB').length,
+  } as UsageResponse;
+}
+
+const STATUS_WORD: Record<string, string> = { PUBLISHED: 'Published', DRAFT: 'Draft', UNPUBLISHED: 'Unpublished', ARCHIVED: 'Archived' };
+
 function usagePick(u: UsageResponse | null) {
   if (!u) return null;
 
@@ -148,6 +162,7 @@ function propertyMissingFields(p: Partial<Property>): string[] {
   if (!trim(p.title)) missing.push('title');
   if (!trim(p.location)) missing.push('location');
   if (!trim(p.description)) missing.push('description');
+  else if (descriptionError(trim(p.description))) missing.push(`a description of at least ${currentRules().listings.descriptionMinChars} characters`);
   if (!trim(p.county)) missing.push('county');
   if (!trim(p.constituency)) missing.push('constituency');
   if (!trim(p.ward)) missing.push('ward');
@@ -156,10 +171,9 @@ function propertyMissingFields(p: Partial<Property>): string[] {
   if (!units.length) {
     missing.push('unit details');
   } else {
-    const invalidUnit = units.some((u) => {
-      return !trim(u.type) || toNumber(u.bedrooms) < 1 || toNumber(u.bathrooms) < 1 || toNumber(u.rent) < 1 || toNumber(u.available) < 1;
-    });
-    if (invalidUnit) missing.push('complete unit details');
+    // T-058 (A-46): unit type, bedrooms, bathrooms and rent rules, as the server checks them.
+    const invalidUnit = units.some((u) => toNumber(u.available) < 1 || Object.keys(unitErrors(u)).length > 0);
+    if (invalidUnit) missing.push('unit details that meet the listing rules (type, bedrooms, bathrooms, rent)');
   }
 
   const images = Array.isArray(p.images) ? p.images.filter((img) => trim(img?.url)) : [];
@@ -197,7 +211,6 @@ export default function MyListingsPage() {
   const [total, setTotal] = useState(0);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
 
-  const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Published' | 'Unpublished' | 'Drafts' | 'Featured'>('All');
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
@@ -206,6 +219,7 @@ export default function MyListingsPage() {
   const [editing, setEditing] = useState<Property | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const [editingTab, setEditingTab] = useState('basic');
+  const [editErrors, setEditErrors] = useState<Record<string, string> | null>(null);
   const [imagesBusy, setImagesBusy] = useState(false);
   const [editForm, setEditForm] = useState({
     title: '',
@@ -227,6 +241,8 @@ export default function MyListingsPage() {
   const [publishBusy, setPublishBusy] = useState(false);
 
   const [unpublishTarget, setUnpublishTarget] = useState<Property | null>(null);
+  const [featureTarget, setFeatureTarget] = useState<Property | null>(null);
+  const [featureBusy, setFeatureBusy] = useState(false);
   const [unpublishBusy, setUnpublishBusy] = useState(false);
 
   const [quotaTarget, setQuotaTarget] = useState<Property | null>(null);
@@ -235,8 +251,15 @@ export default function MyListingsPage() {
   const usageNorm = useMemo(() => usagePick(usage), [usage]);
 
   async function fetchUsage() {
-    const res = await apiGet<UsageResponse>('/subscription/usage', { cache: 'no-store' as any });
-    if (res.ok) setUsage(res.data);
+    const u = await loadRentalUsage();
+    if (u) setUsage(u);
+  }
+
+  const bnb = useBnbEnabled();
+  const [leads, setLeads] = useState<Record<string, number> | null>(null);
+  async function fetchLeads() {
+    const r = await apiGet<{ byListing: { propertyId: string; total: number }[] }>('/properties/mine/contact-reveals', { cache: 'no-store' as any });
+    setLeads(Object.fromEntries((r.ok && r.data?.byListing ? r.data.byListing : []).map((x) => [x.propertyId, x.total])));
   }
 
   async function fetchListings() {
@@ -259,16 +282,12 @@ export default function MyListingsPage() {
   useEffect(() => {
     fetchListings();
     fetchUsage();
+    fetchLeads();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, limit]);
 
   const filtered = useMemo(() => {
     let data = [...items];
-
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      data = data.filter((p) => (p.title || '').toLowerCase().includes(q) || (p.location || '').toLowerCase().includes(q));
-    }
 
     if (statusFilter !== 'All') {
       data = data.filter((p) => {
@@ -281,7 +300,7 @@ export default function MyListingsPage() {
     }
 
     return data;
-  }, [items, search, statusFilter]);
+  }, [items, statusFilter]);
 
   const pages = Math.max(1, Math.ceil(total / limit));
   const countyOptions = useMemo(() => buildCountyOptions(editForm.county), [editForm.county]);
@@ -308,6 +327,7 @@ export default function MyListingsPage() {
       images: [],
     });
     setEditingTab('basic');
+    setEditErrors(null);
     setImagesBusy(false);
   }
 
@@ -401,7 +421,6 @@ export default function MyListingsPage() {
       county: editForm.county.trim() || null,
       constituency: editForm.constituency.trim() || null,
       ward: editForm.ward.trim() || null,
-      featured: !!editForm.featured,
       amenities: editForm.amenities,
       units: editForm.units.map((u) => ({
         type: u.type.trim(),
@@ -420,6 +439,10 @@ export default function MyListingsPage() {
     setEditBusy(false);
 
     if (!res.ok || !res.data?.id) {
+      // T-058: rule failures are shown next to the fields they concern.
+      const problems = serverProblems(res.json);
+      setEditErrors(problems);
+      if (problems) setEditingTab(Object.keys(problems).some((k) => k.startsWith('unit:')) ? 'units' : 'basic');
       toast.error(res.error || 'Failed to save changes');
       return;
     }
@@ -455,9 +478,9 @@ export default function MyListingsPage() {
       return;
     }
 
-    const latestUsage = await apiGet<UsageResponse>('/subscription/usage', { cache: 'no-store' as any });
-    const nextUsage = latestUsage.ok ? latestUsage.data : usage;
-    if (latestUsage.ok) setUsage(nextUsage);
+    const latest = await loadRentalUsage();
+    const nextUsage = latest ?? usage;
+    if (latest) setUsage(latest);
 
     const norm = usagePick(nextUsage || null);
     if (!norm?.activeCount || (norm.listings?.remaining ?? 0) <= 0) {
@@ -476,7 +499,7 @@ export default function MyListingsPage() {
     setPublishBusy(false);
 
     if (!res.ok) {
-      if (res.status === 402) {
+      if (res.status === 402 || res.status === 409) {
         setPublishTarget(null);
         setQuotaTarget(publishTarget);
         return;
@@ -514,218 +537,225 @@ export default function MyListingsPage() {
     fetchUsage();
   }
 
-  async function toggleFeatured(p: Property) {
-    const next = !p.featured;
-    const res = await apiPatch(`/properties/${p.id}`, { featured: next });
+  // Featuring uses a featured allowance; unfeaturing does not return it (T-035, A-31).
+  function toggleFeatured(p: Property) {
+    setFeatureTarget(p);
+  }
+
+  async function confirmFeatureChange() {
+    if (!featureTarget) return;
+    const next = !featureTarget.featured;
+    setFeatureBusy(true);
+    const res = await apiPost(`/properties/${featureTarget.id}/${next ? 'feature' : 'unfeature'}`, {});
+    setFeatureBusy(false);
     if (!res.ok) {
-      toast.error(res.error || 'Failed to update featured status');
+      if (res.status === 409) {
+        toast.error('No featured allowance left. Buy or extend a package to feature this listing.');
+      } else {
+        toast.error((res.data as any)?.message || res.error || 'Failed to update featured status');
+      }
       return;
     }
-
-    toast.success(next ? 'Listing marked as featured' : 'Listing unfeatured');
+    toast.success(next ? 'Listing featured' : 'Listing no longer featured');
+    setFeatureTarget(null);
     fetchListings();
     fetchUsage();
   }
 
-  return (
-    <section className="p-4 space-y-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">My Listings</h1>
-          {usageNorm?.listings && usageNorm?.featured && (
-            <p className="text-sm text-gray-600 mt-1">
-              Listings: <b>{usageNorm.listings.remaining}</b> remaining / {usageNorm.listings.total} • Featured:{' '}
-              <b>{usageNorm.featured.remaining}</b> remaining / {usageNorm.featured.total}
-            </p>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Link href="/dashboard/lister/list" className="inline-flex">
-            <Button className="bg-brand-blue text-white hover:bg-black">
-              <UploadCloud className="h-4 w-4 mr-2" />
-              Add New Listing
-            </Button>
-          </Link>
-          <Button variant="outline" onClick={() => { fetchListings(); fetchUsage(); }}>
-            Refresh
+  const leadsFor = (id: string) => leads?.[id] ?? 0;
+  const statusPills = (p: Property) => (
+    <span className="flex flex-wrap gap-1">
+      <StatusPill tone={p.status === 'PUBLISHED' ? 'green' : p.status === 'UNPUBLISHED' ? 'amber' : 'grey'}>{STATUS_WORD[p.status] ?? p.status}</StatusPill>
+      {p.featured ? <StatusPill tone="blue">Featured</StatusPill> : null}
+    </span>
+  );
+  const columns: Column<Property>[] = [
+    {
+      key: 'listing',
+      header: 'Listing',
+      cell: (p) => (
+        <ListingCell
+          cover={p.images?.[0]?.url}
+          title={p.title || '(Untitled)'}
+          sub={[p.location, p.county, p.constituency, p.ward].filter(Boolean).join(', ')}
+        />
+      ),
+    },
+    {
+      key: 'type',
+      header: 'Type',
+      cell: (p) => {
+        const u = p.units?.[0];
+        if (!u) return <span className="text-[#B3261E]">No unit details</span>;
+        return (
+          <span className="flex flex-col text-sm">
+            <span>{u.type}</span>
+            <span className="flex flex-wrap gap-2 text-xs text-[#5F6673]">
+              {bedroomsText(u.type, u.bedrooms) ? (
+                <span className="inline-flex items-center gap-1">
+                  <BedDouble className="h-3.5 w-3.5" aria-hidden />
+                  {bedroomsText(u.type, u.bedrooms)}
+                </span>
+              ) : null}
+              <span className="inline-flex items-center gap-1">
+                <Bath className="h-3.5 w-3.5" aria-hidden />
+                {u.bathrooms} bathroom{u.bathrooms === 1 ? '' : 's'}
+              </span>
+            </span>
+          </span>
+        );
+      },
+    },
+    { key: 'status', header: 'Status', cell: statusPills },
+    {
+      key: 'price',
+      header: 'Price',
+      cell: (p) => (p.units?.[0]?.rent ? <span className="whitespace-nowrap font-semibold">{fmtKES(p.units[0].rent)} a month</span> : <span className="text-[#5F6673]">—</span>),
+    },
+    { key: 'leads', header: 'Leads', cell: (p) => (leads ? plural(leadsFor(p.id), 'lead') : '…') },
+    {
+      key: 'actions',
+      header: 'Actions',
+      srOnlyHeader: true,
+      className: 'text-right',
+      cell: (p) => (
+        <span className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => openEdit(p)} aria-label={`Edit ${p.title || 'listing'}`}>
+            Edit
           </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
-        <div className="relative w-full sm:w-1/2">
-          <Input
-            placeholder="Search by title or location"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pr-10"
+          <RowMenu
+            label={p.title || 'listing'}
+            actions={[
+              p.status === 'PUBLISHED'
+                ? { label: 'View on the site', href: `/rentals/${p.id}`, external: true }
+                : { label: 'View on the site (published listings only)', disabled: true },
+              p.status !== 'PUBLISHED' ? { label: 'Publish', onSelect: () => handlePublishClick(p) } : { label: 'Unpublish', onSelect: () => setUnpublishTarget(p) },
+              { label: p.featured ? 'Stop featuring' : 'Feature', onSelect: () => toggleFeatured(p) },
+              'separator',
+              { label: 'Delete', destructive: true, onSelect: () => setDeleting(p) },
+            ]}
           />
-          <Search className="absolute right-3 top-2.5 h-5 w-5 text-gray-400" />
-        </div>
+        </span>
+      ),
+    },
+  ];
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
-            className="border rounded px-3 py-2 text-sm w-full sm:w-auto"
-          >
-            <option value="All">All</option>
-            <option value="Published">Published</option>
-            <option value="Unpublished">Unpublished</option>
-            <option value="Featured">Featured</option>
-            <option value="Drafts">Drafts</option>
-          </select>
+  return (
+    <section className="space-y-5">
+      <PageHeader
+        title="My rentals"
+        description="Homes you let by the month. Stays are managed in their own table."
+        actions={
+          <>
+            <Button type="button" variant="outline" onClick={() => { fetchListings(); fetchUsage(); fetchLeads(); }}>
+              Refresh
+            </Button>
+            {bnb ? (
+              <Button variant="outline" asChild>
+                <Link href="/dashboard/lister/stays/new">Add a stay</Link>
+              </Button>
+            ) : null}
+            <Button asChild>
+              <Link href="/dashboard/lister/list">
+                <UploadCloud className="mr-2 h-4 w-4" aria-hidden />
+                Add a rental
+              </Link>
+            </Button>
+          </>
+        }
+      />
 
-          <select
-            className="border rounded px-3 py-2 text-sm w-full sm:w-auto"
-            value={limit}
-            onChange={(e) => {
-              setPage(1);
-              setLimit(Number(e.target.value));
-            }}
-          >
-            <option value={10}>10</option>
-            <option value={30}>30</option>
-            <option value={50}>50</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="overflow-x-auto rounded-xl border bg-white">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-100 text-left">
-            <tr>
-              <th className="p-3">Photo</th>
-              <th className="p-3">Property</th>
-              <th className="p-3">Status</th>
-              <th className="p-3">Price (KES)</th>
-              <th className="p-3 text-right">Actions</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={5} className="p-6 text-center text-gray-600">Loading…</td>
-              </tr>
-            ) : filtered.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="p-6 text-center text-gray-600">No listings found.</td>
-              </tr>
-            ) : (
-              filtered.map((p) => {
-                const unit0 = p.units?.[0];
-                const canView = p.status === 'PUBLISHED';
-
-                return (
-                  <tr key={p.id} className="border-t align-top">
-                    <td className="p-3">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={p.images?.[0]?.url || '/placeholder.webp'} alt={p.title} className="h-16 w-24 object-cover rounded" />
-                    </td>
-
-                    <td className="p-3">
-                      <div className="font-medium">{p.title || '(Untitled)'}</div>
-                      <div className="text-xs text-gray-600 mt-1">
-                        {p.location}
-                        {p.county ? ` • ${p.county}` : ''}
-                        {p.constituency ? `, ${p.constituency}` : ''}
-                        {p.ward ? `, ${p.ward}` : ''}
-                      </div>
-
-                      <div className="flex gap-3 text-xs text-gray-700 mt-2 flex-wrap">
-                        {unit0 ? (
-                          <>
-                            <span className="flex items-center gap-1"><BedDouble className="h-4 w-4" />{unit0.bedrooms}</span>
-                            <span className="flex items-center gap-1"><Bath className="h-4 w-4" />{unit0.bathrooms}</span>
-                            <span className="text-gray-600">{unit0.type}</span>
-                          </>
-                        ) : (
-                          <span className="text-red-700">No unit details</span>
-                        )}
-                      </div>
-                    </td>
-
-                    <td className="p-3 space-y-1">
-                      <Badge className="bg-brand-blue text-white">{p.status}</Badge>
-                      {p.featured && <Badge className="bg-yellow-500 text-white">Featured</Badge>}
-                    </td>
-
-                    <td className="p-3">
-                      {unit0?.rent ? <span className="font-semibold">{fmtKES(unit0.rent)}</span> : <span className="text-gray-600">—</span>}
-                    </td>
-
-                    <td className="p-3">
-                      <div className="flex justify-end gap-2 flex-wrap">
-                        {canView ? (
-                          <Link href={`/properties/${p.id}`} target="_blank">
-                            <Button size="icon" variant="outline" className="text-brand-blue" title="View live">
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                          </Link>
-                        ) : (
-                          <Button size="icon" variant="outline" className="text-gray-400 cursor-not-allowed" title="Only published listings can be viewed" disabled>
-                            <EyeOff className="h-4 w-4" />
-                          </Button>
-                        )}
-
-                        {p.status !== 'PUBLISHED' ? (
-                          <Button variant="outline" className="text-green-700" onClick={() => handlePublishClick(p)} title="Publish">
-                            Publish
-                          </Button>
-                        ) : (
-                          <Button variant="outline" className="text-orange-700" onClick={() => setUnpublishTarget(p)} title="Unpublish">
-                            Unpublish
-                          </Button>
-                        )}
-
-                        <Button
-                          variant="outline"
-                          className={p.featured ? 'text-gray-700' : 'text-yellow-700'}
-                          onClick={() => toggleFeatured(p)}
-                          title={p.featured ? 'Unfeature' : 'Feature'}
-                        >
-                          <Sparkles className="h-4 w-4 mr-2" />
-                          {p.featured ? 'Unfeature' : 'Feature'}
-                        </Button>
-
-                        <Button size="icon" variant="outline" className="text-green-700" onClick={() => openEdit(p)} title="Edit">
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-
-                        <Button size="icon" variant="outline" className="text-red-600" onClick={() => setDeleting(p)} title="Delete">
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="flex flex-col sm:flex-row justify-between items-center gap-3 text-sm">
-        <div>Page <b>{page}</b> of <b>{pages}</b> • Total <b>{total}</b></div>
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Prev</Button>
-          <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
-        </div>
-      </div>
+      <DataTable
+        caption="Your rentals"
+        rows={filtered}
+        columns={columns}
+        rowKey={(p) => p.id}
+        loading={loading}
+        pageSize={limit}
+        toolbarStart={<ListingTabs current="rentals" showStays={!!bnb} />}
+        searchText={(p) => `${p.title || ''} ${p.location || ''}`}
+        searchLabel="Search by title or location"
+        filters={[
+          { value: 'All', label: 'Any status' },
+          { value: 'Published', label: 'Published' },
+          { value: 'Drafts', label: 'Drafts' },
+          { value: 'Unpublished', label: 'Unpublished' },
+          { value: 'Featured', label: 'Featured' },
+        ]}
+        filter={statusFilter}
+        onFilter={(v) => setStatusFilter(v as typeof statusFilter)}
+        empty={
+          items.length ? (
+            <EmptyState title="No rentals match" text="Try another status or search." />
+          ) : (
+            <EmptyState
+              title="No rentals yet"
+              text="Add your first rental: it is saved as a draft until you publish it."
+              action={
+                <Button asChild>
+                  <Link href="/dashboard/lister/list">Add a rental</Link>
+                </Button>
+              }
+            />
+          )
+        }
+        footer={
+          <>
+            <span>
+              {plural(total, 'rental')}
+              {usageNorm?.listings && usageNorm?.featured ? (
+                <>
+                  {' '}· Rental listings left: <b className="text-[#1E1E1E]">{usageNorm.listings.remaining}</b> of {usageNorm.listings.total} · Featured left:{' '}
+                  <b className="text-[#1E1E1E]">{usageNorm.featured.remaining}</b> of {usageNorm.featured.total}
+                </>
+              ) : null}
+            </span>
+            <span className="flex items-center gap-2">
+              <label className="flex items-center gap-1">
+                <span>Per page</span>
+                <select
+                  aria-label="Listings per page"
+                  className="h-8 rounded-lg border border-[#E8EBF0] bg-white px-2 text-sm"
+                  value={limit}
+                  onChange={(e) => {
+                    setPage(1);
+                    setLimit(Number(e.target.value));
+                  }}
+                >
+                  <option value={10}>10</option>
+                  <option value={30}>30</option>
+                  <option value={50}>50</option>
+                </select>
+              </label>
+              {pages > 1 ? (
+                <>
+                  <span>
+                    Page {page} of {pages}
+                  </span>
+                  <Button type="button" size="sm" variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>
+                    Previous
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={page >= pages} onClick={() => setPage(page + 1)}>
+                    Next
+                  </Button>
+                </>
+              ) : null}
+            </span>
+          </>
+        }
+      />
 
       <Dialog open={!!editing} onOpenChange={(v) => !v && closeEdit()}>
         <DialogContent className="w-[calc(100vw-1rem)] max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl px-3 sm:px-6">
           <DialogHeader>
             <DialogTitle>Edit Property</DialogTitle>
             <DialogDescription>
-              This editor now loads the full listing data and lets the lister update basic info, units, amenities, featured flag, and images.
+              Update the details, units, amenities and photos. Editing a live listing keeps it live and uses no allowance.
             </DialogDescription>
           </DialogHeader>
 
           {!editing || editBusy ? (
-            <div className="py-10 flex items-center justify-center text-gray-600 gap-2">
+            <div className="py-10 flex items-center justify-center text-[#5F6673] gap-2">
               <Loader2 className="h-5 w-5 animate-spin" /> Loading property details…
             </div>
           ) : (
@@ -752,7 +782,7 @@ export default function MyListingsPage() {
 
                   <div>
                     <Label>County</Label>
-                    <select
+                    <select aria-label="County"
                       className="w-full border rounded px-3 py-2"
                       value={editForm.county}
                       onChange={(e) => {
@@ -768,7 +798,7 @@ export default function MyListingsPage() {
 
                   <div>
                     <Label>Constituency</Label>
-                    <select
+                    <select aria-label="Constituency"
                       className="w-full border rounded px-3 py-2"
                       value={editForm.constituency}
                       onChange={(e) => {
@@ -783,26 +813,26 @@ export default function MyListingsPage() {
 
                   <div>
                     <Label>Ward</Label>
-                    <select className="w-full border rounded px-3 py-2" value={editForm.ward} onChange={(e) => updateEditField('ward', e.target.value)}>
+                    <select aria-label="Ward" className="w-full border rounded px-3 py-2" value={editForm.ward} onChange={(e) => updateEditField('ward', e.target.value)}>
                       <option value="">Select ward</option>
                       {wardOptions.map((w) => <option key={w} value={w}>{w}</option>)}
                     </select>
                   </div>
 
-                  <div className="flex items-end">
-                    <label className="inline-flex items-center gap-2 text-sm font-medium">
-                      <input
-                        type="checkbox"
-                        checked={editForm.featured}
-                        onChange={(e) => updateEditField('featured', e.target.checked)}
-                      />
-                      Mark this listing as featured
-                    </label>
-                  </div>
 
                   <div className="md:col-span-2">
-                    <Label>Description</Label>
-                    <Textarea value={editForm.description} onChange={(e) => updateEditField('description', e.target.value)} rows={5} />
+                    <Label htmlFor="edit-description">Description</Label>
+                    <Textarea
+                      id="edit-description"
+                      value={editForm.description}
+                      onChange={(e) => updateEditField('description', e.target.value)}
+                      rows={5}
+                      aria-invalid={!!(editErrors?.description || descriptionError(editForm.description))}
+                      aria-describedby="edit-description-help"
+                    />
+                    <p id="edit-description-help" className={`mt-1 text-xs ${editErrors?.description || descriptionError(editForm.description) ? 'text-red-700' : 'text-[#5F6673]'}`}>
+                      {editErrors?.description || descriptionError(editForm.description) || descriptionHint()}
+                    </p>
                   </div>
                 </div>
               </TabsContent>
@@ -811,13 +841,23 @@ export default function MyListingsPage() {
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="font-semibold">Units</h3>
-                    <p className="text-sm text-gray-600">Update the unit rows and the amenity checklist below.</p>
+                    <p className="text-sm text-[#5F6673]">Update the unit rows and the amenity checklist below.</p>
                   </div>
                   <Button type="button" variant="outline" onClick={addUnit}>Add Unit Row</Button>
                 </div>
 
                 <div className="space-y-4">
-                  {editForm.units.map((unit, index) => (
+                  {editForm.units.map((unit, index) => {
+                    const local = unitErrors(unit);
+                    const err = (f: 'type' | 'bedrooms' | 'bathrooms' | 'rent') => editErrors?.[`unit:${index}:${f}`] || local[f];
+                    const errId = (f: string) => `edit-unit-${index}-${f}-error`;
+                    const fieldError = (f: 'type' | 'bedrooms' | 'bathrooms' | 'rent') =>
+                      err(f) ? <p id={errId(f)} className="mt-1 text-xs text-red-700">{err(f)}</p> : null;
+                    const a11y = (f: 'type' | 'bedrooms' | 'bathrooms' | 'rent') => ({
+                      'aria-invalid': !!err(f),
+                      'aria-describedby': err(f) ? errId(f) : undefined,
+                    });
+                    return (
                     <div key={unit.id || index} className="rounded-xl border p-4 space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="font-medium">Unit {index + 1}</div>
@@ -828,20 +868,33 @@ export default function MyListingsPage() {
 
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         <div>
-                          <Label>Type</Label>
-                          <Input value={unit.type} onChange={(e) => updateUnit(index, { type: e.target.value })} />
+                          <Label htmlFor={`edit-unit-${index}-type`}>Type</Label>
+                          <select
+                            id={`edit-unit-${index}-type`}
+                            className="w-full border rounded px-3 py-2"
+                            value={unitTypeGroup(unit.type) ? unit.type : ''}
+                            onChange={(e) => updateUnit(index, { type: e.target.value, bedrooms: bedroomsForType(e.target.value, toNumber(unit.bedrooms, 0)) })}
+                            {...a11y('type')}
+                          >
+                            {!unitTypeGroup(unit.type) && <option value="">Select type</option>}
+                            {UNIT_TYPE_OPTIONS.map((t) => <option key={t} value={t}>{t}</option>)}
+                          </select>
+                          {fieldError('type')}
                         </div>
                         <div>
-                          <Label>Bedrooms</Label>
-                          <Input type="number" min={0} value={unit.bedrooms} onChange={(e) => updateUnit(index, { bedrooms: Number(e.target.value) })} />
+                          <Label htmlFor={`edit-unit-${index}-bedrooms`}>Bedrooms</Label>
+                          <Input id={`edit-unit-${index}-bedrooms`} type="number" min={0} value={unit.bedrooms} onChange={(e) => updateUnit(index, { bedrooms: Number(e.target.value) })} {...a11y('bedrooms')} />
+                          {fieldError('bedrooms')}
                         </div>
                         <div>
-                          <Label>Bathrooms</Label>
-                          <Input type="number" min={0} value={unit.bathrooms} onChange={(e) => updateUnit(index, { bathrooms: Number(e.target.value) })} />
+                          <Label htmlFor={`edit-unit-${index}-bathrooms`}>Bathrooms</Label>
+                          <Input id={`edit-unit-${index}-bathrooms`} type="number" min={0} value={unit.bathrooms} onChange={(e) => updateUnit(index, { bathrooms: Number(e.target.value) })} {...a11y('bathrooms')} />
+                          {fieldError('bathrooms')}
                         </div>
                         <div>
-                          <Label>Price (KES)</Label>
-                          <Input type="number" min={0} value={unit.rent} onChange={(e) => updateUnit(index, { rent: Number(e.target.value) })} />
+                          <Label htmlFor={`edit-unit-${index}-rent`}>Monthly rent (KES)</Label>
+                          <Input id={`edit-unit-${index}-rent`} type="number" min={0} value={unit.rent} onChange={(e) => updateUnit(index, { rent: Number(e.target.value) })} {...a11y('rent')} />
+                          {fieldError('rent')}
                         </div>
                         <div>
                           <Label>Available</Label>
@@ -861,7 +914,8 @@ export default function MyListingsPage() {
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div>
@@ -874,9 +928,10 @@ export default function MyListingsPage() {
                           key={amenity}
                           type="button"
                           onClick={() => toggleAmenity(amenity)}
+                          aria-pressed={active}
                           className={`rounded-lg border px-3 py-2 text-left text-sm ${active ? 'border-brand-blue bg-blue-50 text-brand-blue' : 'border-gray-200 bg-white text-gray-700'}`}
                         >
-                          {amenity}
+                          {amenityLabel(amenity)}
                         </button>
                       );
                     })}
@@ -893,7 +948,7 @@ export default function MyListingsPage() {
                     onBusyChange={setImagesBusy}
                   />
                 ) : null}
-                <p className="text-xs text-gray-600">
+                <p className="text-xs text-[#5F6673]">
                   Image changes are saved immediately when you add or remove them. Save Changes will keep the rest of the property data in sync.
                 </p>
               </TabsContent>
@@ -901,7 +956,7 @@ export default function MyListingsPage() {
           )}
 
           <DialogFooter className="mt-4 flex-col gap-2 sm:flex-row sm:justify-end">
-            <Button variant="outline" onClick={closeEdit} disabled={editBusy} className="w-full sm:w-auto">Cancel</Button>
+            <Button type="button" variant="outline" onClick={closeEdit} disabled={editBusy} className="w-full sm:w-auto">Cancel</Button>
             <Button onClick={saveChanges} disabled={editBusy || imagesBusy} className="w-full sm:w-auto bg-green-600 text-white">
               {editBusy ? 'Saving…' : imagesBusy ? 'Wait for image upload…' : 'Save Changes'}
             </Button>
@@ -914,12 +969,12 @@ export default function MyListingsPage() {
           <DialogHeader>
             <DialogTitle>Delete listing?</DialogTitle>
             <DialogDescription>
-              <span className="block">You are about to permanently delete <b>{deleting?.title || 'this listing'}</b>.</span>
-              <span className="block mt-2">This removes the property record together with its units, amenities, favorites, boosts, and uploaded images.</span>
+              <span className="block">You are about to delete <b>{deleting?.title || 'this listing'}</b>.</span>
+              <span className="block mt-2">It is removed from your listings and from the site, and the allowance it uses is not returned. This cannot be undone.</span>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleting(null)} disabled={deleteBusy}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setDeleting(null)} disabled={deleteBusy}>Cancel</Button>
             <Button variant="destructive" onClick={confirmDelete} disabled={deleteBusy}>
               {deleteBusy ? 'Deleting…' : 'Delete'}
             </Button>
@@ -932,14 +987,35 @@ export default function MyListingsPage() {
           <DialogHeader>
             <DialogTitle>Publish listing?</DialogTitle>
             <DialogDescription>
-              You are about to publish <b>{publishTarget?.title || 'this listing'}</b>. This will consume 1 listing slot.
-              {usageNorm?.listings ? ` Remaining after publish: ${Math.max(0, usageNorm.listings.remaining - 1)}.` : ''}
+              You are about to publish <b>{publishTarget?.title || 'this listing'}</b>. This uses one rental listing from the package that expires soonest.
+              {usageNorm?.listings ? ` Rental listings left after this: ${Math.max(0, usageNorm.listings.remaining - 1)}.` : ''}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPublishTarget(null)} disabled={publishBusy}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setPublishTarget(null)} disabled={publishBusy}>Cancel</Button>
             <Button className="bg-green-600 text-white" onClick={confirmPublish} disabled={publishBusy}>
               {publishBusy ? 'Publishing…' : 'Confirm Publish'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!featureTarget} onOpenChange={(v) => !v && setFeatureTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{featureTarget?.featured ? 'Stop featuring this listing?' : 'Feature this listing?'}</DialogTitle>
+            <DialogDescription>
+              {featureTarget?.featured ? (
+                <span className="block">The featured allowance it uses is not returned: featuring it again uses another one. The listing stays published.</span>
+              ) : (
+                <span className="block">Featuring uses one featured allowance from your package that expires soonest. It stays featured while that package is active.</span>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setFeatureTarget(null)} disabled={featureBusy}>Cancel</Button>
+            <Button onClick={confirmFeatureChange} disabled={featureBusy}>
+              {featureBusy ? 'Saving…' : featureTarget?.featured ? 'Stop featuring' : 'Feature listing'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -951,11 +1027,23 @@ export default function MyListingsPage() {
             <DialogTitle>Unpublish listing?</DialogTitle>
             <DialogDescription>
               <span className="block">You are about to unpublish <b>{trim(unpublishTarget?.title).slice(0, 60) || 'this listing'}</b>.</span>
-              <span className="block mt-2">The publishing slot already consumed will not be refunded, and publishing this listing again will consume a fresh slot.</span>
+              <span className="block mt-2">The listing allowance it uses is not returned: publishing it again uses another one{unpublishTarget?.featured ? ', and its featured allowance ends too' : ''}.</span>
+              <span className="block mt-2">To change details, edit the listing instead: it stays live and uses no allowance.</span>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setUnpublishTarget(null)} disabled={unpublishBusy}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setUnpublishTarget(null)} disabled={unpublishBusy}>Cancel</Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const t = unpublishTarget;
+                setUnpublishTarget(null);
+                if (t) openEdit(t);
+              }}
+              disabled={unpublishBusy}
+            >
+              Edit instead
+            </Button>
             <Button className="bg-orange-600 text-white" onClick={confirmUnpublish} disabled={unpublishBusy}>
               {unpublishBusy ? 'Unpublishing…' : 'Confirm Unpublish'}
             </Button>
@@ -976,7 +1064,7 @@ export default function MyListingsPage() {
             <span>Publishing only succeeds when there is an active package and at least one remaining listing slot.</span>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setQuotaTarget(null)}>Close</Button>
+            <Button type="button" variant="outline" onClick={() => setQuotaTarget(null)}>Cancel</Button>
             <Button asChild className="bg-brand-blue text-white hover:bg-black">
               <Link href="/dashboard/lister/billing">Go to Billing</Link>
             </Button>
@@ -998,7 +1086,7 @@ export default function MyListingsPage() {
             <span>Open the full listing form, complete all required steps, save, then publish again.</span>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIncompleteTarget(null)}>Close</Button>
+            <Button type="button" variant="outline" onClick={() => setIncompleteTarget(null)}>Cancel</Button>
             <Button asChild className="bg-brand-blue text-white hover:bg-black">
               <Link href={`/dashboard/lister/list?id=${incompleteTarget?.property.id || ''}`}>Go to Listing Form</Link>
             </Button>

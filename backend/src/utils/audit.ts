@@ -1,5 +1,6 @@
 import { Request } from "express";
 import prisma from "./prisma";
+import { logError } from "../lib/http/serverError";
 
 type AuditInput = {
   action: string;
@@ -37,6 +38,6 @@ export async function auditLog(req: Request, input: AuditInput) {
     });
   } catch (err) {
     // never break primary action due to audit failure
-    console.error("auditLog failed:", err);
+    logError("auditLog failed:", err);
   }
 }

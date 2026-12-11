@@ -2,17 +2,12 @@
 
 import { useMemo, useState } from 'react';
 import api from '@/lib/api';
+import { api as typedApi } from '@/lib/api/client';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
+import { KENYAN_PHONE_HINT, normaliseKenyanMsisdn } from '@/lib/phone';
 
 type Role = 'LISTER' | 'RENTER' | 'AGENT';
-
-function normalizeLocalPhone(local: string) {
-  const digits = local.replace(/[^\d]/g, '');
-  // must be 9 digits starting with 7 or 1 (e.g. 7XXXXXXXX or 1XXXXXXXX)
-  if (!/^[17]\d{8}$/.test(digits)) return null;
-  return digits;
-}
 
 export default function SignupPage() {
   const router = useRouter();
@@ -24,8 +19,7 @@ export default function SignupPage() {
   const [role, setRole] = useState<Role>('LISTER');
 
   // ✅ phone for all roles
-  const [countryCode, setCountryCode] = useState('254'); // editable prefix
-  const [localPhone, setLocalPhone] = useState('7'); // 7XXXXXXXX or 1XXXXXXXX
+  const [localPhone, setLocalPhone] = useState(''); // any Kenyan mobile form (W6c standard)
 
   // Agent extra fields
   const [location, setLocation] = useState('');
@@ -44,12 +38,7 @@ export default function SignupPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
-  const normalizedFullPhone = useMemo(() => {
-    const cc = String(countryCode || '').replace(/[^\d]/g, '');
-    const lp = normalizeLocalPhone(localPhone);
-    if (!cc || !lp) return null;
-    return `${cc}${lp}`; // digits only
-  }, [countryCode, localPhone]);
+  const normalizedFullPhone = useMemo(() => normaliseKenyanMsisdn(localPhone), [localPhone]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,8 +56,8 @@ export default function SignupPage() {
       setError('Please enter a password.');
       return;
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 10) {
+      setError('Password must be at least 10 characters.');
       return;
     }
     if (password !== confirm) {
@@ -76,7 +65,7 @@ export default function SignupPage() {
       return;
     }
     if (!normalizedFullPhone) {
-      setError('Enter phone as 7XXXXXXXX or 1XXXXXXXX.');
+      setError(KENYAN_PHONE_HINT);
       return;
     }
 
@@ -102,15 +91,16 @@ export default function SignupPage() {
         };
       }
 
-      const res = await api.post<any>('/api/auth/signup', payload);
+      // Typed contract (T-039a): POST /api/auth/signup
+      const { data, error } = await typedApi.POST('/api/auth/signup', { body: payload });
 
-      if (!res.ok) {
-        setError((res.data as any)?.message || res.error || 'Failed to create account');
+      if (!data) {
+        setError((error as { message?: string } | undefined)?.message || 'Failed to create account');
         return;
       }
 
       // ✅ Only mark as registered after backend confirms success
-      const sent = Boolean((res.data as any)?.mailSent);
+      const sent = Boolean(data.mailSent);
       setRegistered(true);
       setMailSent(sent);
 
@@ -210,52 +200,59 @@ export default function SignupPage() {
         </div>
       ) : (
         <form onSubmit={submit} className="bg-white border rounded-xl p-4 space-y-3">
+          <div className="space-y-1">
+          <label htmlFor="su-name" className="text-sm font-medium">Full name *</label>
           <input
+            id="su-name"
+            autoComplete="name"
             className="w-full border rounded-lg px-3 py-2"
-            placeholder="Full name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
           />
+          </div>
 
+          <div className="space-y-1">
+          <label htmlFor="su-email" className="text-sm font-medium">Email address *</label>
           <input
+            id="su-email"
+            autoComplete="email"
             className="w-full border rounded-lg px-3 py-2"
             type="email"
-            placeholder="Email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
+          </div>
 
           {/* ✅ Phone for all roles */}
           <div className="space-y-1">
-            <label className="text-sm font-medium">Phone</label>
+            <label htmlFor="su-phone" className="text-sm font-medium">Phone number *</label>
             <div className="flex gap-2">
               <input
-                className="w-[110px] border rounded-lg px-3 py-2 bg-gray-50"
-                value={`+${countryCode}`}
-                onChange={(e) => setCountryCode(e.target.value.replace(/[^\d]/g, ''))}
-                placeholder="+254"
-                inputMode="numeric"
-              />
-              <input
+                id="su-phone"
+                autoComplete="tel"
+                aria-describedby="su-phone-help"
                 className="flex-1 border rounded-lg px-3 py-2"
-                placeholder="7XXXXXXXX"
+                placeholder="0712 345 678"
                 value={localPhone}
                 onChange={(e) => setLocalPhone(e.target.value)}
-                inputMode="numeric"
+                inputMode="tel"
                 required
               />
             </div>
-            <p className="text-xs text-gray-500">Format: +254 7XXXXXXXX or +254 1XXXXXXXX</p>
+            <p id="su-phone-help" className="text-xs text-gray-500">For example 0712 345 678, 0110 000 000 or +254 712 345 678.</p>
           </div>
 
           {/* ✅ Password with eye toggle */}
+          <label htmlFor="su-password" className="block text-sm font-medium">Password * <span className="font-normal text-gray-500">(at least 10 characters)</span></label>
           <div className="relative">
             <input
+              id="su-password"
+              autoComplete="new-password"
+              minLength={10}
               className="w-full border rounded-lg px-3 py-2 pr-10"
               type={showPassword ? 'text' : 'password'}
-              placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -264,18 +261,20 @@ export default function SignupPage() {
               type="button"
               onClick={() => setShowPassword((p) => !p)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-brand-blue transition-colors p-1"
-              aria-label="Toggle password visibility"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
 
           {/* ✅ Confirm password with eye toggle */}
+          <label htmlFor="su-confirm" className="block text-sm font-medium">Confirm password *</label>
           <div className="relative">
             <input
+              id="su-confirm"
+              autoComplete="new-password"
               className="w-full border rounded-lg px-3 py-2 pr-10"
               type={showConfirm ? 'text' : 'password'}
-              placeholder="Confirm password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               required
@@ -284,21 +283,21 @@ export default function SignupPage() {
               type="button"
               onClick={() => setShowConfirm((p) => !p)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-brand-blue transition-colors p-1"
-              aria-label="Toggle confirm password visibility"
+              aria-label={showConfirm ? 'Hide the confirmed password' : 'Show the confirmed password'}
             >
               {showConfirm ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
 
+          <label htmlFor="su-role" className="block text-sm font-medium">I want to *</label>
           <select
+            id="su-role"
             className="w-full border rounded-lg px-3 py-2"
             value={role}
             onChange={(e) => setRole(e.target.value as Role)}
           >
-            <option value="LISTER">Lister</option>
-            <option value="RENTER">Renter</option>
-            {/* If you want Agent signups visible, uncomment: */}
-            {/* <option value="AGENT">Agent</option> */}
+            <option value="LISTER">Lister / host (advertise a rental or a stay)</option>
+            <option value="RENTER">Customer (find a rental or book a stay)</option>
           </select>
 
           {role === 'AGENT' && (
@@ -328,10 +327,11 @@ export default function SignupPage() {
             </div>
           )}
 
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
 
           <button
-            className="w-full rounded-lg px-3 py-2 bg-brand-blue text-white hover:bg-brand-red disabled:opacity-60"
+            type="submit"
+            className="w-full rounded-lg px-3 py-2 bg-brand-blue text-white hover:bg-brand-blue/90 disabled:opacity-60"
             disabled={loading}
           >
             {loading ? 'Creating…' : 'Create account'}

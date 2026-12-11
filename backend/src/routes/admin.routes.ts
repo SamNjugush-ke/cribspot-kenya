@@ -1,5 +1,7 @@
 // backend/src/routes/admin.routes.ts
+import { adminCouponRoutes } from "../modules/coupons/coupon.routes";
 import express from "express";
+import { env } from "../config/env";
 import multer from "multer";
 import jwt from "jsonwebtoken";
 import prisma from "../utils/prisma";
@@ -21,6 +23,11 @@ import adminSubscriptionsRouter from "./admin.subscriptions.routes";
 import adminExportsRouter from "./admin.exports.routes";
 import { auditLog } from "../utils/audit";
 import adminRbacRouter from "./admin.rbac.routes";
+import { Prisma, Role } from "@prisma/client";
+import { actorDbRole, canActOnTarget, canAssignRole } from "../modules/admin/adminGuards";
+import { REVOKE_TOKENS } from "../lib/auth/freshUser";
+import { PASSWORD_MIN } from "../modules/auth/auth.schemas";
+import { logError } from "../lib/http/serverError";
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -35,6 +42,7 @@ router.use("/rbac", adminRbacRouter);
 
 // Admin subscriptions router
 router.use("/subscriptions", adminSubscriptionsRouter);
+router.use("/coupons", adminCouponRoutes); // §16.7 (T-057)
 
 // Admin exports
 router.use("/exports", adminExportsRouter);
@@ -81,9 +89,13 @@ router.post(
       const { id } = authedReq.params;
       const target = await prisma.user.findUnique({
         where: { id },
-        select: { id: true, email: true, role: true, name: true },
+        select: { id: true, email: true, role: true, name: true, tokenVersion: true },
       });
       if (!target) return res.status(404).json({ error: "User not found" });
+
+      // T-030: only a super admin (DB role) may impersonate an admin or super admin.
+      const guard = canActOnTarget(await actorDbRole(authedReq.user.id), target.role);
+      if (!guard.ok) return res.status(403).json({ error: guard.message });
 
       const token = jwt.sign(
         {
@@ -94,8 +106,9 @@ router.post(
           impersonated: true,
           impersonatedUserId: target.id,
           impersonatorId: authedReq.user.id,
+          tv: target.tokenVersion,
         },
-        process.env.JWT_SECRET as string,
+        env.JWT_SECRET as string,
         { expiresIn: "30m" }
       );
 
@@ -112,7 +125,7 @@ router.post(
 
       return res.json({ token });
     } catch (err) {
-      console.error("Impersonation error", err);
+      logError("Impersonation error", err);
       return res.status(500).json({ error: "Failed to impersonate user" });
     }
   }
@@ -126,7 +139,7 @@ router.post("/users/impersonate/return", async (req, res) => {
 
     const admin = await prisma.user.findUnique({
       where: { id: impersonatorId },
-      select: { id: true, email: true, role: true, name: true },
+      select: { id: true, email: true, role: true, name: true, tokenVersion: true },
     });
     if (!admin) return res.status(404).json({ error: "Admin not found" });
 
@@ -143,14 +156,14 @@ router.post("/users/impersonate/return", async (req, res) => {
     });
 
     const token = jwt.sign(
-      { id: admin.id, email: admin.email, role: admin.role },
-      process.env.JWT_SECRET as string,
+      { id: admin.id, email: admin.email, role: admin.role, tv: admin.tokenVersion },
+      env.JWT_SECRET as string,
       { expiresIn: "2h" }
     );
 
     return res.json({ token });
   } catch (err) {
-    console.error("Return impersonation error", err);
+    logError("Return impersonation error", err);
     return res.status(500).json({ error: "Failed to return to admin" });
   }
 });
@@ -165,6 +178,15 @@ router.post("/users/impersonate/return", async (req, res) => {
 router.post("/users", requirePermission("MANAGE_USERS"), async (req, res) => {
   try {
     const { name, email, role, password } = req.body;
+    // T-030: the role comes from the body, so it must be valid and assignable by this actor.
+    if (role !== undefined && !Object.values(Role).includes(String(role) as Role)) {
+      return res.status(400).json({ error: "Invalid role" });
+    }
+    if (typeof password !== "string" || password.length < PASSWORD_MIN) {
+      return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN} characters` }); // D-38
+    }
+    const guard = canAssignRole(await actorDbRole(req.user?.id), role ?? null);
+    if (!guard.ok) return res.status(403).json({ error: guard.message });
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) return res.status(400).json({ error: "Email already exists" });
 
@@ -174,9 +196,11 @@ router.post("/users", requirePermission("MANAGE_USERS"), async (req, res) => {
       select: { id: true, name: true, email: true, role: true, isBanned: true, createdAt: true },
     });
 
+    await auditLog(req, { action: "ADMIN_USER_CREATED", targetType: "USER", targetId: user.id, metadata: { role: user.role } });
+
     return res.json(user);
   } catch (err) {
-    console.error("Create user error", err);
+    logError("Create user error", err);
     return res.status(500).json({ error: "Failed to create user" });
   }
 });
@@ -184,6 +208,22 @@ router.post("/users", requirePermission("MANAGE_USERS"), async (req, res) => {
 router.get("/users", requirePermission("MANAGE_USERS"), getAllUsers);
 router.patch("/users/:id/role", requirePermission("MANAGE_USERS"), updateUserRole);
 router.patch("/users/:id/ban", requirePermission("MANAGE_USERS"), toggleBanUser);
+
+// D-39: reactivate a self-deactivated account (escalation-guarded, audited). Listings stay unpublished.
+router.patch("/users/:id/reactivate", requirePermission("MANAGE_USERS"), async (req, res) => {
+  try {
+    const target = await prisma.user.findUnique({ where: { id: req.params.id }, select: { role: true, deactivatedAt: true } });
+    if (!target) return res.status(404).json({ message: "User not found" });
+    const guard = canActOnTarget(await actorDbRole(req.user?.id), target.role);
+    if (!guard.ok) return res.status(403).json({ message: guard.message });
+    if (!target.deactivatedAt) return res.status(400).json({ message: "This account is not deactivated." });
+    await prisma.user.update({ where: { id: req.params.id }, data: { deactivatedAt: null } });
+    await auditLog(req, { action: "USER_REACTIVATED", targetType: "USER", targetId: req.params.id });
+    return res.json({ message: "Account reactivated." });
+  } catch {
+    return res.status(500).json({ message: "Failed to reactivate the account" });
+  }
+});
 
 /**
  * ====================
@@ -204,7 +244,7 @@ router.get("/settings", requirePermission("MANAGE_SETTINGS"), async (req, res) =
     }
     return res.json(settings);
   } catch (err) {
-    console.error(err);
+    logError("admin.routes failed", err);
     return res.status(500).json({ error: "Failed to fetch settings" });
   }
 });
@@ -242,13 +282,28 @@ router.put("/settings", requirePermission("MANAGE_SETTINGS"), async (req, res) =
     }
 
     // Merge configs if provided; otherwise keep existing
-    const mergedConfig =
+    const mergedConfig: Record<string, unknown> =
       incomingConfig !== undefined
         ? {
             ...prevConfig,
             ...incomingConfig,
           }
         : prevConfig;
+    // W5b (SC-21): the rules and limits are edited only on their own validated, audited page
+    // (/api/admin/platform-rules); this generic save never changes them.
+    if (incomingConfig !== undefined) {
+      for (const k of ["listings", "coupons", "payments"]) {
+        if (k in prevConfig) mergedConfig[k] = prevConfig[k];
+        else delete mergedConfig[k];
+      }
+      const prevBnb = (prevConfig.bnb ?? {}) as Record<string, unknown>;
+      const bnb = { ...((mergedConfig.bnb ?? {}) as Record<string, unknown>) };
+      for (const k of ["timing", "policies"]) {
+        if (k in prevBnb) bnb[k] = prevBnb[k];
+        else delete bnb[k];
+      }
+      if (mergedConfig.bnb !== undefined || Object.keys(prevBnb).length) mergedConfig.bnb = bnb;
+    }
 
     // Build update/create data
     const data: any = {
@@ -265,7 +320,7 @@ router.put("/settings", requirePermission("MANAGE_SETTINGS"), async (req, res) =
         data: {
           brandName: brandName ?? "CribSpot Kenya",
           supportEmail: supportEmail ?? "support@cribspot.co.ke",
-          config: incomingConfig !== undefined ? mergedConfig : {},
+          config: (incomingConfig !== undefined ? mergedConfig : {}) as Prisma.InputJsonValue,
         },
       });
     } else {
@@ -293,186 +348,10 @@ router.put("/settings", requirePermission("MANAGE_SETTINGS"), async (req, res) =
 
     return res.json(settings);
   } catch (err) {
-    console.error(err);
+    logError("admin.routes failed", err);
     return res.status(500).json({ error: "Failed to update settings" });
   }
 });
-
-/**
- * ====================
- * Admin property update (moderation + edits)
- * ====================
- */
-/**
- * ====================
- * Admin property update (moderation + full edits)
- * ====================
- */
-router.patch(
-  "/properties/:id",
-  requirePermission("APPROVE_LISTINGS"),
-  async (req, res) => {
-    try {
-      const { id } = req.params;
-
-      const parseAmenityNames = (input?: string | string[] | null): string[] => {
-        if (!input) return [];
-        if (Array.isArray(input)) {
-          return input
-            .flatMap((s) => String(s).split(","))
-            .map((s) => s.trim())
-            .filter(Boolean);
-        }
-        return String(input)
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-      };
-
-      const allowedStatuses = ["DRAFT", "PUBLISHED", "UNPUBLISHED", "ARCHIVED"] as const;
-
-      const {
-        title,
-        location,
-        county,
-        constituency,
-        ward,
-        area,
-        status,
-        featured,
-        description,
-
-        // replace-all blocks
-        units,
-        images,
-
-        // amenities can be string or string[]
-        amenities,
-
-        // audit
-        reason,
-      } = req.body as any;
-
-      // Load full "before" state for auditing
-      const before = await prisma.property.findUnique({
-        where: { id },
-        include: {
-          units: true,
-          images: true,
-          amenities: { include: { amenity: true } },
-        },
-      });
-      if (!before) return res.status(404).json({ error: "Property not found" });
-
-      // Validate status if provided
-      if (status !== undefined && !allowedStatuses.includes(String(status) as any)) {
-        return res.status(400).json({ error: "Invalid status" });
-      }
-
-      // Amenities: replace-all using names
-      let amenityOps: any = undefined;
-      if (amenities !== undefined) {
-        const names = parseAmenityNames(amenities);
-
-        const found = names.length
-          ? await prisma.amenity.findMany({
-              where: { name: { in: names, mode: "insensitive" } },
-            })
-          : [];
-
-        // Clear existing links
-        await prisma.propertyAmenity.deleteMany({ where: { propertyId: id } });
-
-        // Recreate links
-        amenityOps = found.length
-          ? { create: found.map((a) => ({ amenityId: a.id })) }
-          : { create: [] };
-      }
-
-      // Core update (property table)
-      await prisma.property.update({
-        where: { id },
-        data: {
-          ...(title !== undefined ? { title } : {}),
-          ...(location !== undefined ? { location } : {}),
-          ...(county !== undefined ? { county } : {}),
-          ...(constituency !== undefined ? { constituency } : {}),
-          ...(ward !== undefined ? { ward } : {}),
-          ...(area !== undefined ? { area } : {}),
-          ...(status !== undefined ? { status } : {}),
-          ...(typeof featured === "boolean" ? { featured } : {}),
-          ...(description !== undefined ? { description } : {}),
-          ...(amenities !== undefined ? { amenities: amenityOps } : {}),
-        },
-      });
-
-      // Units: replace-all (admin allowed)
-      if (Array.isArray(units)) {
-        await prisma.unit.deleteMany({ where: { propertyId: id } });
-
-        if (units.length > 0) {
-          await prisma.unit.createMany({
-            data: units.map((u: any) => ({
-              propertyId: id,
-              bedrooms: Number(u.bedrooms) || 0,
-              bathrooms: Number(u.bathrooms) || 0,
-              rent: Number(u.rent) || 0,
-              available: Number(u.available) || 0,
-              type: String(u.type || "Apartment"),
-              count: Number(u.count) || 1,
-              rented: Number(u.rented) || 0,
-              status: String(u.status || "AVAILABLE"),
-            })),
-          });
-        }
-      }
-
-      // Images: replace-all by URL (admin allowed)
-      // Expect [{url: "..."}] or ["..."] — we’ll accept both.
-      if (Array.isArray(images)) {
-        await prisma.image.deleteMany({ where: { propertyId: id } });
-
-        const urls = images
-          .map((x: any) => (typeof x === "string" ? x : x?.url))
-          .map((x: any) => String(x || "").trim())
-          .filter(Boolean);
-
-        if (urls.length > 0) {
-          await prisma.image.createMany({
-            data: urls.map((url: string) => ({ propertyId: id, url })),
-          });
-        }
-      }
-
-      // Load "after" (full) for response + audit
-      const after = await prisma.property.findUnique({
-        where: { id },
-        include: {
-          units: true,
-          images: true,
-          amenities: { include: { amenity: true } },
-        },
-      });
-
-      // AUDIT (E): admin property updated
-      await auditLog(req, {
-        action: "ADMIN_PROPERTY_UPDATED",
-        targetType: "PROPERTY",
-        targetId: id,
-        metadata: {
-          reason: reason || null,
-          before,
-          after,
-        },
-      });
-
-      return res.json(after);
-    } catch (err) {
-      console.error("Admin property update error", err);
-      return res.status(500).json({ error: "Failed to update property" });
-    }
-  }
-);
 
 
 router.patch(
@@ -482,12 +361,18 @@ router.patch(
     try {
       const { id } = req.params;
       const { newPassword, reason } = req.body || {};
-      if (!newPassword || String(newPassword).length < 6) {
-        return res.status(400).json({ message: "newPassword must be at least 6 characters" });
+      if (!newPassword || String(newPassword).length < PASSWORD_MIN) {
+        return res.status(400).json({ message: `newPassword must be at least ${PASSWORD_MIN} characters` }); // D-38
       }
 
+      const target = await prisma.user.findUnique({ where: { id }, select: { role: true } });
+      if (!target) return res.status(404).json({ message: "User not found" });
+      // T-030: only a super admin (DB role) may reset an admin's or super admin's password.
+      const guard = canActOnTarget(await actorDbRole(req.user?.id), target.role);
+      if (!guard.ok) return res.status(403).json({ message: guard.message });
+
       const hashed = await bcrypt.hash(String(newPassword), 10);
-      await prisma.user.update({ where: { id }, data: { password: hashed } });
+      await prisma.user.update({ where: { id }, data: { password: hashed, ...REVOKE_TOKENS } }); // T-031
 
       await auditLog(req, {
         action: "ADMIN_PASSWORD_RESET",
@@ -498,7 +383,7 @@ router.patch(
 
       return res.json({ ok: true });
     } catch (err) {
-      console.error(err);
+      logError("admin.routes failed", err);
       return res.status(500).json({ message: "Failed to reset password" });
     }
   }
@@ -526,7 +411,7 @@ router.get(
 
       return res.json({ items });
     } catch (err) {
-      console.error(err);
+      logError("admin.routes failed", err);
       return res.status(500).json({ message: "User search failed" });
     }
   }

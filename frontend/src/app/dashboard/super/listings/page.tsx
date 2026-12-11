@@ -1,22 +1,19 @@
 "use client";
+import { dayLabel, kes, plural } from '@/lib/format';
+import { DataTable, EmptyState, PageHeader, StatusPill, type Column } from '@/components/dashboard/blocks';
+import { ListingCell, RowMenu } from '@/components/host/ListingTabs';
 
 import { useEffect, useMemo, useState } from "react";
-import Guard from "@/components/auth/Guard";
+import RequirePermission from "@/components/super/RequirePermission";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import ReasonConfirmModal from "@/components/super/ReasonConfirmModal";
 import { adminFetch } from "@/lib/adminFetch";
 import {
-  Eye,
   Pencil,
-  Star,
-  StarOff,
-  BedDouble,
-  Bath,
   Plus,
   Trash2,
   ArrowLeft,
@@ -65,6 +62,7 @@ type Property = {
 
 type Amenity = { id: string; name: string };
 
+
 const STATUSES: ListingStatus[] = ["PUBLISHED", "UNPUBLISHED", "DRAFT", "ARCHIVED"];
 
 function statusPillClass(active: boolean) {
@@ -87,9 +85,9 @@ function summarizeUnits(p: Property) {
 
 export default function ListingsPage() {
   return (
-    <Guard allowed={["SUPER_ADMIN"]}>
+    <RequirePermission anyOf={["APPROVE_LISTINGS"]}>
       <ListingsInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -286,201 +284,135 @@ function ListingsInner() {
     return Array.from(new Set(items.map((i) => i.county).filter(Boolean))) as string[];
   }, [items]);
 
-  return (
-    <section className="space-y-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Listings</h1>
-          <p className="text-sm opacity-70">Super Admin: view & edit everything (audited on change).</p>
-        </div>
-
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => setSort({ field: "createdAt", dir: sort.dir })}>
-            Sort: Created
+  const STATUS_WORD: Record<ListingStatus, string> = { PUBLISHED: "Published", UNPUBLISHED: "Unpublished", DRAFT: "Draft", ARCHIVED: "Archived" };
+  const STATUS_TONE: Record<ListingStatus, "green" | "amber" | "grey"> = { PUBLISHED: "green", UNPUBLISHED: "amber", DRAFT: "grey", ARCHIVED: "grey" };
+  const cols: Column<Property>[] = [
+    {
+      key: "listing",
+      header: "Listing",
+      cell: (p) => <ListingCell cover={p.images?.[0]?.url ?? null} title={p.title} sub={(p.location ?? "—") + (p.county ? ` · ${p.county}` : "")} />,
+    },
+    {
+      key: "lister",
+      header: "Lister",
+      cell: (p) => (
+        <span className="block">
+          {p.lister?.email ?? "—"}
+          {p.lister?.phone ? <span className="block text-xs text-[#5F6673]">{p.lister.phone}</span> : null}
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      cell: (p) => (
+        <span className="flex flex-wrap gap-1">
+          <StatusPill tone={STATUS_TONE[p.status]}>{STATUS_WORD[p.status]}</StatusPill>
+          {p.featured ? <StatusPill tone="blue">Featured</StatusPill> : null}
+        </span>
+      ),
+    },
+    {
+      key: "units",
+      header: "Units",
+      cell: (p) => {
+        const { bedrooms, bathrooms, minRent } = summarizeUnits(p);
+        return (
+          <span className="block whitespace-nowrap">
+            {minRent !== null ? `From ${kes(minRent)}/month` : "—"}
+            <span className="block text-xs text-[#5F6673]">
+              {[bedrooms !== null ? plural(bedrooms, "bed") : null, bathrooms !== null ? plural(bathrooms, "bath") : null].filter(Boolean).join(" · ")}
+            </span>
+          </span>
+        );
+      },
+    },
+    { key: "added", header: "Added", cell: (p) => <span className="whitespace-nowrap">{dayLabel(p.createdAt)}</span> },
+    {
+      key: "actions",
+      header: "Actions",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (p) => (
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={() => openEdit(p)} aria-label={`Edit ${p.title}`}>
+            <Pencil className="mr-1 h-4 w-4" aria-hidden /> Edit
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setSort({ field: "title", dir: sort.dir })}>
-            Sort: Title
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setSort((s) => ({ ...s, dir: s.dir === "asc" ? "desc" : "asc" }))}
-          >
-            Dir: {sort.dir.toUpperCase()}
-          </Button>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col md:flex-row md:items-center gap-3 justify-between">
-        <div className="relative w-full md:w-1/2">
-          <Input
-            placeholder="Search title/location/county…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            className="pr-10"
+          <RowMenu
+            label={p.title}
+            actions={[
+              { label: "View on the site", href: `/rentals/${p.id}`, external: true },
+              { label: p.featured ? "Unfeature" : "Feature", onSelect: () => toggleFeaturedInline(p) },
+              { label: p.status === "PUBLISHED" ? "Unpublish" : "Publish", onSelect: () => quickTogglePublish(p) },
+              "separator",
+              ...STATUSES.filter((s) => s !== p.status).map((s) => ({ label: `Set status: ${STATUS_WORD[s]}`, onSelect: () => setStatusInline(p, s), destructive: s === "ARCHIVED" })),
+            ]}
           />
-          <span className="absolute right-3 top-2.5 opacity-50">⌕</span>
         </div>
+      ),
+    },
+  ];
 
-        <div className="flex flex-wrap gap-2 items-center">
-          <select value={county} onChange={(e) => setCounty(e.target.value)} className="border rounded px-3 py-2 text-sm">
-            <option value="ALL">All Counties</option>
-            {counties.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-
-          <select value={status} onChange={(e) => setStatus(e.target.value as any)} className="border rounded px-3 py-2 text-sm">
-            <option value="ALL">All Status</option>
-            <option value="PUBLISHED">PUBLISHED</option>
-            <option value="UNPUBLISHED">UNPUBLISHED</option>
-            <option value="DRAFT">DRAFT</option>
-            <option value="ARCHIVED">ARCHIVED</option>
-          </select>
-
-          <select value={featured} onChange={(e) => setFeatured(e.target.value as any)} className="border rounded px-3 py-2 text-sm">
-            <option value="ALL">All</option>
-            <option value="YES">Featured: Yes</option>
-            <option value="NO">Featured: No</option>
-          </select>
-
-          <Button size="sm" variant="outline" onClick={load}>
+  return (
+    <section className="space-y-5">
+      <PageHeader
+        title="Listings"
+        description="Every rental listing on CribSpot. Changes you make are recorded in the audit log."
+        actions={
+          <Button variant="outline" onClick={load}>
             Refresh
           </Button>
-        </div>
-      </div>
+        }
+      />
 
-      {/* List */}
-      {loading ? (
-        <p>Loading…</p>
-      ) : (
-        <div className="space-y-3">
-          {displayed.map((p) => {
-            const hero = p.images?.[0]?.url || "/placeholder.webp";
-            const { bedrooms, bathrooms, minRent } = summarizeUnits(p);
-            const amenityNames = (p.amenities ?? []).slice(0, 5).map((a) => a.amenity.name);
-            const moreAmenityCount = Math.max(0, (p.amenities ?? []).length - amenityNames.length);
-
-            return (
-              <div key={p.id} className="rounded-2xl border bg-white p-3 md:p-4 shadow-sm">
-                <div className="flex flex-col md:flex-row gap-3 md:gap-4">
-                  {/* thumb */}
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={hero}
-                    alt={p.title}
-                    className="h-24 w-full md:h-24 md:w-36 object-cover rounded-xl border"
-                  />
-
-                  {/* info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-base md:text-lg truncate">{p.title}</div>
-                        <div className="text-sm opacity-70 truncate">
-                          {(p.location ?? "—") + (p.county ? ` • ${p.county}` : "")}
-                        </div>
-
-                        <div className="flex flex-wrap gap-3 text-xs opacity-80 mt-2">
-                          {bedrooms !== null && (
-                            <span className="flex items-center gap-1">
-                              <BedDouble className="h-4 w-4" />
-                              {bedrooms} beds
-                            </span>
-                          )}
-                          {bathrooms !== null && (
-                            <span className="flex items-center gap-1">
-                              <Bath className="h-4 w-4" />
-                              {bathrooms} baths
-                            </span>
-                          )}
-                          <span className="opacity-80">Added: {new Date(p.createdAt).toLocaleDateString()}</span>
-                          {minRent !== null && <span className="font-medium">From KES {minRent.toLocaleString()}</span>}
-                        </div>
-
-                        {/* amenities preview */}
-                        <div className="flex flex-wrap gap-2 mt-3">
-                          {amenityNames.map((n) => (
-                            <Badge key={n} variant="secondary" className="rounded-full">
-                              {n}
-                            </Badge>
-                          ))}
-                          {moreAmenityCount > 0 && (
-                            <Badge variant="secondary" className="rounded-full">
-                              +{moreAmenityCount} more
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* actions */}
-                      <div className="flex flex-wrap gap-2 justify-end">
-                        {/* VIEW: no reason prompt, open property page */}
-                        <a href={`/properties/${p.id}`} target="_blank" rel="noreferrer">
-                          <Button size="sm" variant="outline">
-                            <Eye className="w-4 h-4" /> View
-                          </Button>
-                        </a>
-
-                        {/* EDIT: no reason prompt on open */}
-                        <Button size="sm" variant="outline" onClick={() => openEdit(p)}>
-                          <Pencil className="w-4 h-4" /> Edit
-                        </Button>
-
-                        {/* featured (audited) */}
-                        <Button size="sm" variant="outline" onClick={() => toggleFeaturedInline(p)}>
-                          {p.featured ? <StarOff className="w-4 h-4" /> : <Star className="w-4 h-4" />}
-                          {p.featured ? "Unfeature" : "Feature"}
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* status area (explicit chips) */}
-                    <div className="mt-4 flex flex-col md:flex-row md:items-center gap-2 md:gap-3">
-                      <div className="flex flex-wrap gap-2 items-center">
-                        <span className="text-xs opacity-70 mr-1">Status:</span>
-                        {STATUSES.map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            className={`text-xs px-3 py-1 rounded-full border transition ${statusPillClass(p.status === s)}`}
-                            onClick={() => setStatusInline(p, s)}
-                            title={`Set status to ${s}`}
-                          >
-                            {s}
-                          </button>
-                        ))}
-
-                        {p.featured && <Badge className="bg-yellow-500 text-white rounded-full">Featured</Badge>}
-                      </div>
-
-                      <div className="flex gap-2">
-                        <Button size="sm" variant="outline" onClick={() => quickTogglePublish(p)}>
-                          Quick: {p.status === "PUBLISHED" ? "Unpublish" : "Publish"}
-                        </Button>
-                      </div>
-
-                      <div className="ml-auto text-xs opacity-70">
-                        Lister: {p.lister?.email ?? "—"}
-                        {p.lister?.phone ? ` • ${p.lister.phone}` : ""}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-
-          {!displayed.length && (
-            <div className="rounded-xl border bg-white p-6 text-center text-gray-500">
-              No listings match your query.
-            </div>
-          )}
-        </div>
-      )}
+      <DataTable
+        caption="Rental listings"
+        rows={displayed}
+        columns={cols}
+        rowKey={(p) => p.id}
+        loading={loading}
+        toolbarStart={
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+              <span className="sr-only">Search title, location or county</span>
+              <Input placeholder="Search title, location or county" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            </label>
+            <select aria-label="Filter by county" value={county} onChange={(e) => setCounty(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+              <option value="ALL">All counties</option>
+              {counties.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select aria-label="Filter by featured" value={featured} onChange={(e) => setFeatured(e.target.value as any)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+              <option value="ALL">Featured and not</option>
+              <option value="YES">Featured only</option>
+              <option value="NO">Not featured</option>
+            </select>
+            <select
+              aria-label="Sort"
+              value={`${sort.field}:${sort.dir}`}
+              onChange={(e) => {
+                const [field, dir] = e.target.value.split(":") as ["createdAt" | "title", "asc" | "desc"];
+                setSort({ field, dir });
+              }}
+              className="h-9 rounded-lg border border-input bg-white px-2 text-sm"
+            >
+              <option value="createdAt:desc">Newest first</option>
+              <option value="createdAt:asc">Oldest first</option>
+              <option value="title:asc">Title A–Z</option>
+              <option value="title:desc">Title Z–A</option>
+            </select>
+          </div>
+        }
+        filterLabel="Status"
+        filters={[{ value: "ALL", label: "All" }, ...STATUSES.map((s) => ({ value: s, label: STATUS_WORD[s] }))]}
+        filter={status}
+        onFilter={(v) => setStatus(v as "ALL" | ListingStatus)}
+        empty={<EmptyState title="No listings match your query" />}
+        footer={<span>{plural(displayed.length, "listing")} shown of {items.length}</span>}
+      />
 
       {/* Edit modal */}
       <Dialog open={!!editing} onOpenChange={(o) => (!o ? setEditing(null) : null)}>
@@ -761,8 +693,9 @@ function ListingsInner() {
                                 });
                                 setDirty(true);
                               }}
+                              aria-label={`Move photo ${idx + 1} earlier`}
                             >
-                              <ArrowLeft className="w-4 h-4" />
+                              <ArrowLeft className="w-4 h-4" aria-hidden />
                             </Button>
                             <Button
                               size="icon"
@@ -777,8 +710,9 @@ function ListingsInner() {
                                 });
                                 setDirty(true);
                               }}
+                              aria-label={`Move photo ${idx + 1} later`}
                             >
-                              <ArrowRight className="w-4 h-4" />
+                              <ArrowRight className="w-4 h-4" aria-hidden />
                             </Button>
                             <Button
                               size="icon"
@@ -788,8 +722,9 @@ function ListingsInner() {
                                 setDraftImages((arr) => arr.filter((_, i) => i !== idx));
                                 setDirty(true);
                               }}
+                              aria-label={`Remove photo ${idx + 1}`}
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-4 h-4" aria-hidden />
                             </Button>
                           </div>
                         </div>
@@ -859,8 +794,8 @@ function ListingsInner() {
                 <div className="text-xs opacity-70">Reason required only when saving (audited).</div>
 
                 <div className="flex gap-2">
-                  <Button variant="outline" onClick={() => setEditing(null)}>
-                    Close
+                  <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+                    Cancel
                   </Button>
 
                   <Button

@@ -1,7 +1,11 @@
 "use client";
+import { dateTimeLabel } from '@/lib/format';
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Paperclip } from "lucide-react";
 import { apiGet } from "@/lib/api";
+import { roleName } from "@/lib/routes";
+import { useSocket } from "@/contexts/SocketProvider";
 import { SupportAPI } from "./api";
 
 import type { SupportTicket, SupportMessage, SupportAttachment, UserLite } from "@/types/messages";
@@ -9,8 +13,9 @@ import type { SupportTicket, SupportMessage, SupportAttachment, UserLite } from 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { FilterTabs, StatusPill } from "@/components/dashboard/blocks";
+import InboxTabs, { Avatar } from "./InboxTabs";
+import { useFillHeight } from "./useFillHeight";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
 type AnyObj = Record<string, any>;
@@ -31,7 +36,7 @@ const MAX_MB = 5;
 function fmtDate(s?: string) {
   if (!s) return "";
   try {
-    return new Date(s).toLocaleString();
+    return dateTimeLabel(s);
   } catch {
     return s;
   }
@@ -94,6 +99,8 @@ function renderAttachment(a: SupportAttachment) {
 }
 
 export default function SupportDesk() {
+  const panel = useRef<HTMLDivElement>(null);
+  useFillHeight(panel);
   const [meId, setMeId] = useState<string | null>(null);
   const [meRole, setMeRole] = useState<string | null>(null);
 
@@ -102,7 +109,8 @@ export default function SupportDesk() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [active, setActive] = useState<SupportTicket | null>(null);
 
-  const isLister = meRole === "LISTER";
+  // A-56 (W5b): every signed-in user can raise a ticket; staff answer them.
+  const canRaise = !!meRole && meRole !== "ADMIN" && meRole !== "SUPER_ADMIN";
   const isAdmin = meRole === "ADMIN" || meRole === "SUPER_ADMIN";
 
   // Raise ticket modal (Lister only)
@@ -155,6 +163,21 @@ export default function SupportDesk() {
     refreshList().catch(() => setTickets([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
+
+  // W5 CF-5: a reply or a new ticket appears live (the open ticket is re-read without losing the reader's place).
+  const { socket } = useSocket();
+  useEffect(() => {
+    if (!socket) return;
+    const onSupport = (p: { ticketId?: string }) => {
+      refreshList().catch(() => {});
+      if (p?.ticketId && p.ticketId === activeId) SupportAPI.getTicket(p.ticketId).then(setActive).catch(() => {});
+    };
+    socket.on("support:new", onSupport);
+    return () => {
+      socket.off("support:new", onSupport);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [socket, activeId, tab]);
 
   const openCount = useMemo(() => tickets.filter((t) => t.status === "OPEN").length, [tickets]);
 
@@ -235,190 +258,198 @@ export default function SupportDesk() {
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4">
-      {/* Left: Ticket list */}
-      <Card className="rounded-2xl overflow-hidden">
-        <CardHeader className="border-b">
-          <CardTitle className="flex items-center justify-between">
-            <span>Support</span>
-            <span className="text-xs font-normal text-gray-500">
-              {tab === "OPEN" ? `${openCount} open` : `${tickets.length} closed`}
-            </span>
-          </CardTitle>
+    <div ref={panel} className="grid min-h-0 grid-cols-1 gap-4 md:grid-cols-[320px_1fr] lg:grid-cols-[360px_1fr]" data-testid="support-panel">
+      {/* W7e (A-65): one h1 per page, hidden visually (the ticket list's title shows "Support"). */}
+      <h1 className="sr-only">Support</h1>
 
-          <div className="flex gap-2 pt-2">
-            <Button
-              variant={tab === "OPEN" ? "default" : "outline"}
-              onClick={() => setTab("OPEN")}
-              className="rounded-xl"
-            >
-              Open
-            </Button>
-            <Button
-              variant={tab === "CLOSED" ? "default" : "outline"}
-              onClick={() => setTab("CLOSED")}
-              className="rounded-xl"
-            >
-              Closed
-            </Button>
-          </div>
-        </CardHeader>
-
-        <CardContent className="p-0">
-          <div className="max-h-[75vh] overflow-auto">
-            {tickets.length === 0 ? (
-              <div className="p-4 text-sm text-gray-500">No tickets yet.</div>
-            ) : (
-              <ul className="divide-y">
-                {tickets.map((t) => (
-                  <li
-                    key={t.id}
-                    onClick={() => loadTicket(t.id)}
-                    className={`p-3 cursor-pointer hover:bg-gray-50 ${activeId === t.id ? "bg-gray-50" : ""}`}
-                  >
-                    <div className="text-sm font-medium">{t.subject}</div>
-                    <div className="text-xs text-gray-500">
-                      #{t.ticketNumber} · {t.category || "General"}
-                    </div>
-                    <div className="text-xs text-gray-400">{fmtDate(t.updatedAt || t.createdAt)}</div>
-                  </li>
-                ))}
-              </ul>
+      {/* W7i (Messages board): the ticket list, under the inbox sections. */}
+      <section aria-labelledby="support-title" className={`flex min-h-0 flex-col overflow-hidden rounded-[18px] border border-[#E8EBF0] bg-white ${activeId ? "hidden md:flex" : "flex"}`}>
+        <div className="space-y-3 border-b border-[#E8EBF0] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="support-title" className="text-base font-bold text-[#00214F]">
+              Support <span className="ml-1 text-xs font-normal text-[#5F6673]">{tab === "OPEN" ? `${openCount} open` : `${tickets.length} closed`}</span>
+            </h2>
+            {canRaise && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setCreateErr(null);
+                  setCreateOk(null);
+                  setRaiseOpen(true);
+                }}
+              >
+                Raise a Ticket
+              </Button>
             )}
           </div>
-        </CardContent>
-      </Card>
+          <InboxTabs current="SUPPORT" />
+          <FilterTabs
+            label="Ticket status"
+            options={[
+              { value: "OPEN", label: "Open" },
+              { value: "CLOSED", label: "Closed" },
+            ]}
+            value={tab}
+            onChange={(v) => setTab(v as "OPEN" | "CLOSED")}
+          />
+        </div>
 
-      {/* Right: Ticket thread (empty by default) */}
-      <Card className="rounded-2xl overflow-hidden min-h-[75vh]">
-        <CardHeader className="border-b">
-          <CardTitle className="flex items-center justify-between gap-2">
-            <span className="truncate">
-              {active ? `Ticket #${active.ticketNumber}` : "Select a ticket"}
-            </span>
-
-            <div className="flex items-center gap-2">
-              {active && (
-                <Button variant="outline" onClick={toggleStatus} className="rounded-xl">
-                  {active.status === "OPEN" ? "Close" : "Reopen"}
-                </Button>
-              )}
-
-              {isLister && (
-                <Button
-                  onClick={() => {
-                    setCreateErr(null);
-                    setCreateOk(null);
-                    setRaiseOpen(true);
-                  }}
-                  className="bg-brand-blue text-white hover:bg-brand-sky rounded-xl2"
-                >
-                  Raise a Ticket
-                </Button>
-              )}
-            </div>
-          </CardTitle>
-        </CardHeader>
-
-        <CardContent className="pt-4 space-y-4">
-          {!active ? (
-            <div className="text-sm text-gray-600">
-              Pick a ticket on the left to view the conversation.
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {tickets.length === 0 ? (
+            <div className="p-6 text-center text-sm text-[#5F6673]">
+              <p className="font-semibold text-[#1E1E1E]">No tickets yet.</p>
+              <p className="mt-1">{canRaise ? "Raise a ticket and CribSpot support will answer here." : "New tickets from customers, guests, hosts and listers appear here."}</p>
             </div>
           ) : (
-            <>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-medium">{active.subject}</div>
-                  <div className="text-xs text-gray-500">
-                    {active.category || "General"} · created {fmtDate(active.createdAt)}
-                  </div>
-                </div>
-                <div>
-                  <Badge className="rounded-full" variant={active.status === "OPEN" ? "default" : "secondary"}>
-                    {active.status}
-                  </Badge>
-                </div>
-              </div>
+            <ul className="divide-y divide-[#EEF1F5]">
+              {tickets.map((t) => {
+                const on = activeId === t.id;
+                const who = isAdmin && t.createdBy ? t.createdBy.name || "User" : "CribSpot support";
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      aria-current={on ? "true" : undefined}
+                      onClick={() => loadTicket(t.id)}
+                      className={`dash-focus flex w-full items-start gap-3 px-4 py-3 text-left transition-colors ${on ? "bg-[#EAF3FE]" : "hover:bg-[#F6F8FB]"}`}
+                    >
+                      <Avatar name={who} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-[#1E1E1E]">{t.subject}</span>
+                          <span className="shrink-0 text-[11px] text-[#5F6673]">{fmtDate(t.updatedAt || t.createdAt)}</span>
+                        </span>
+                        <span className="block truncate text-xs text-[#5F6673]">
+                          #{t.ticketNumber} · {t.category || "General"}
+                          {isAdmin && t.createdBy ? ` · ${t.createdBy.name || "User"} (${roleName(t.createdBy.role)})` : ""}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
 
-              <div className="border rounded-2xl p-3 max-h-[44vh] overflow-auto space-y-3 bg-white">
-                {(active.messages || []).map((m) => {
-                  const senderLabel = labelForSender(meId, m);
-                  return (
-                    <div key={m.id} className="p-3 rounded-2xl border bg-gray-50/40">
-                      <div className="text-xs text-gray-500 flex items-center justify-between gap-2">
+      {/* The ticket conversation; the reply box stays pinned below the messages. */}
+      <div className={`min-h-0 overflow-hidden rounded-[18px] border border-[#E8EBF0] bg-white ${activeId ? "block" : "hidden md:block"}`}>
+        {!active ? (
+          <div className="flex h-full flex-col items-center justify-center gap-1 p-8 text-center text-sm text-[#5F6673]">
+            {activeId ? (
+              "Loading…"
+            ) : (
+              <>
+                <p className="font-semibold text-[#1E1E1E]">Select a ticket</p>
+                <p>Pick a ticket on the left to view the conversation.</p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="flex shrink-0 items-center gap-3 border-b border-[#E8EBF0] px-3 py-3 md:px-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveId(null);
+                  setActive(null);
+                }}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-secondary md:hidden"
+                aria-label="Back to tickets"
+              >
+                <ArrowLeft className="h-5 w-5" aria-hidden />
+              </button>
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate font-bold text-[#00214F]">
+                  Ticket #{active.ticketNumber} · {active.subject}
+                </h2>
+                <p className="truncate text-sm text-[#5F6673]">
+                  {active.category || "General"} · created {fmtDate(active.createdAt)}
+                </p>
+              </div>
+              <StatusPill tone={active.status === "OPEN" ? "blue" : "grey"}>{active.status === "OPEN" ? "Open" : "Closed"}</StatusPill>
+              <Button variant="outline" size="sm" onClick={toggleStatus}>
+                {active.status === "OPEN" ? "Close" : "Reopen"}
+              </Button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#F6F8FB] p-3 md:p-4" aria-live="polite">
+              {(active.messages || []).map((m) => {
+                const senderLabel = labelForSender(meId, m);
+                const mine = !!meId && m.senderId === meId;
+                return (
+                  <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+                    <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm md:max-w-[75%] ${mine ? "rounded-br-md bg-[#004AAD] text-white" : "rounded-bl-md border border-[#E8EBF0] bg-white"}`}>
+                      <div className={`flex items-center justify-between gap-3 text-[11px] font-semibold ${mine ? "text-white/90" : "text-[#5F6673]"}`}>
                         <span className="truncate">{senderLabel}</span>
-                        <span>{fmtDate(m.createdAt)}</span>
+                        <span className="font-normal">{fmtDate(m.createdAt)}</span>
                       </div>
-                      <div className="mt-1 text-sm whitespace-pre-wrap text-gray-800">{m.content}</div>
+                      <div className="mt-1 whitespace-pre-wrap break-words">{m.content}</div>
 
                       {Array.isArray(m.supportAttachments) && m.supportAttachments.length > 0 && (
-                        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2">
-                          {m.supportAttachments.map((a) => renderAttachment(a))}
-                        </div>
+                        <div className="mt-3 grid grid-cols-1 gap-2 text-[#1E1E1E] md:grid-cols-2">{m.supportAttachments.map((a) => renderAttachment(a))}</div>
                       )}
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })}
+            </div>
 
-              <div className="space-y-2">
-                <div className="text-xs text-gray-600">Reply</div>
-                <Textarea
-                  rows={3}
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                  placeholder="Write a reply…"
+            <div className="shrink-0 space-y-2 border-t border-[#E8EBF0] bg-white p-2 md:p-3">
+              <label htmlFor="support-reply" className="sr-only">
+                Reply
+              </label>
+              <Textarea id="support-reply" rows={2} value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Write a reply…" className="rounded-xl border-[#D5DCE6] bg-[#F6F8FB] focus:bg-white" />
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="support-reply-files" className="dash-focus inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#D5DCE6] bg-white px-3 text-sm font-semibold text-[#3D4552] hover:bg-[#F6F8FB]">
+                  <Paperclip className="h-4 w-4" aria-hidden /> Attach
+                </label>
+                <input
+                  id="support-reply-files"
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  aria-describedby="support-reply-files-hint"
+                  onChange={(e) => {
+                    const incoming = e.target.files ? Array.from(e.target.files) : [];
+                    const next = [...replyFiles, ...incoming];
+
+                    if (next.length > MAX_FILES) {
+                      setReplyErr(`Only ${MAX_FILES} attachments are allowed.`);
+                      return;
+                    }
+                    const tooBig = next.find((f) => !isUnder5MB(f));
+                    if (tooBig) {
+                      setReplyErr(`"${tooBig.name}" is larger than ${MAX_MB}MB. Please upload a smaller file.`);
+                      return;
+                    }
+
+                    setReplyErr(null);
+                    setReplyFiles(next);
+                  }}
                 />
-
-                <div className="space-y-1">
-                  <div className="text-xs text-gray-600">Attachments (max {MAX_FILES}, {MAX_MB}MB each)</div>
-                  <Input
-                    type="file"
-                    multiple
-                    onChange={(e) => {
-                      const incoming = e.target.files ? Array.from(e.target.files) : [];
-                      const next = [...replyFiles, ...incoming];
-
-                      if (next.length > MAX_FILES) {
-                        setReplyErr(`Only ${MAX_FILES} attachments are allowed.`);
-                        return;
-                      }
-                      const tooBig = next.find((f) => !isUnder5MB(f));
-                      if (tooBig) {
-                        setReplyErr(`"${tooBig.name}" is larger than ${MAX_MB}MB. Please upload a smaller file.`);
-                        return;
-                      }
-
-                      setReplyErr(null);
-                      setReplyFiles(next);
-                    }}
-                  />
-
-                  {replyFiles.length > 0 && (
-                    <div className="text-xs text-gray-500">
-                      Selected: {replyFiles.map((f) => f.name).join(", ")}
-                      <Button variant="ghost" size="sm" className="ml-2" onClick={() => setReplyFiles([])}>
-                        clear
-                      </Button>
-                    </div>
-                  )}
-                </div>
-
-                {replyErr && <div className="text-sm text-red-600">{replyErr}</div>}
-
-                <Button
-                  onClick={sendReply}
-                  disabled={replying}
-                  className="bg-brand-blue text-white hover:bg-brand-sky rounded-xl2"
-                >
+                <span id="support-reply-files-hint" className="text-xs text-[#5F6673]">
+                  {replyFiles.length ? `Selected: ${replyFiles.map((f) => f.name).join(", ")}` : `Up to ${MAX_FILES} files, ${MAX_MB}MB each`}
+                </span>
+                {replyFiles.length > 0 && (
+                  <Button variant="ghost" size="sm" onClick={() => setReplyFiles([])}>
+                    Clear
+                  </Button>
+                )}
+                <Button onClick={sendReply} disabled={replying} className="ml-auto">
                   {replying ? "Sending…" : "Send reply"}
                 </Button>
               </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
+              {replyErr && (
+                <p className="text-sm text-[#B3261E]" role="alert">
+                  {replyErr}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Raise ticket modal */}
       <Dialog open={raiseOpen} onOpenChange={setRaiseOpen}>
@@ -429,23 +460,24 @@ export default function SupportDesk() {
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <div className="text-xs text-gray-600">Subject</div>
-              <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Payment issue" />
+              <label htmlFor="st-subject" className="text-sm font-medium">Subject</label>
+              <Input id="st-subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Payment issue" />
             </div>
 
             <div className="space-y-1">
-              <div className="text-xs text-gray-600">Category</div>
-              <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="General" />
+              <label htmlFor="st-category" className="text-sm font-medium">Category</label>
+              <Input id="st-category" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="General" />
             </div>
 
             <div className="space-y-1">
-              <div className="text-xs text-gray-600">Message</div>
-              <Textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Describe the issue…" />
+              <label htmlFor="st-message" className="text-sm font-medium">Message</label>
+              <Textarea id="st-message" rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Describe the issue…" />
             </div>
 
             <div className="space-y-1">
-              <div className="text-xs text-gray-600">Attachments (max {MAX_FILES}, {MAX_MB}MB each)</div>
+              <label htmlFor="st-files" className="text-sm font-medium">Attachments (max {MAX_FILES}, {MAX_MB}MB each)</label>
               <Input
+                id="st-files"
                 type="file"
                 multiple
                 onChange={(e) => {
@@ -468,7 +500,7 @@ export default function SupportDesk() {
               />
 
               {files.length > 0 && (
-                <div className="text-xs text-gray-500">
+                <div className="text-xs text-[#5F6673]">
                   Selected: {files.map((f) => f.name).join(", ")}
                   <Button variant="ghost" size="sm" className="ml-2" onClick={() => setFiles([])}>
                     clear
@@ -477,19 +509,15 @@ export default function SupportDesk() {
               )}
             </div>
 
-            {createOk && <div className="text-sm text-green-700">{createOk}</div>}
-            {createErr && <div className="text-sm text-red-600">{createErr}</div>}
+            {createOk && <p className="text-sm text-[#1D6B3E]" role="status">{createOk}</p>}
+            {createErr && <p className="text-sm text-[#B3261E]" role="alert">{createErr}</p>}
           </div>
 
           <DialogFooter className="mt-4">
-            <Button variant="outline" onClick={() => setRaiseOpen(false)}>
-              Close
+            <Button type="button" variant="outline" onClick={() => setRaiseOpen(false)}>
+              Cancel
             </Button>
-            <Button
-              onClick={submitTicket}
-              disabled={creating}
-              className="bg-brand-blue text-white hover:bg-brand-sky rounded-xl2"
-            >
+            <Button onClick={submitTicket} disabled={creating}>
               {creating ? "Sending…" : "Send ticket"}
             </Button>
           </DialogFooter>

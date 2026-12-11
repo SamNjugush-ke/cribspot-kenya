@@ -1,15 +1,19 @@
 // frontend/src/lib/api.ts
 "use client";
 
+import { absolutizeUploads, API_ORIGIN, API_SAME_ORIGIN } from "./apiOrigin";
+
 /**
  * Base host (no trailing slash), then enforce a single "/api" suffix.
  * This makes calls resilient whether callers use "/properties" OR "/api/properties".
  */
-export const RAW_API_BASE = (
-  process.env.NEXT_PUBLIC_API_BASE ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  "http://localhost:4000"
-).replace(/\/+$/, ""); // trim trailing slash(es)
+export const RAW_API_BASE = API_SAME_ORIGIN
+  ? API_ORIGIN // local single-origin mode (W1-17): "" in the browser
+  : (
+      process.env.NEXT_PUBLIC_API_BASE ||
+      process.env.NEXT_PUBLIC_API_URL ||
+      "http://localhost:4000"
+    ).replace(/\/+$/, ""); // trim trailing slash(es)
 
 // Always end with exactly ".../api"
 export const API_BASE = RAW_API_BASE.replace(/\/api\/?$/, "") + "/api";
@@ -87,7 +91,7 @@ export async function apiFetch<T = any>(
 
     let json: any = null;
     try {
-      json = await res.json();
+      json = absolutizeUploads(await res.json()); // T-022b
     } catch {
       // non-JSON response is OK
     }
@@ -99,7 +103,7 @@ export async function apiFetch<T = any>(
       data: (json as T) ?? null,
       error: res.ok
         ? undefined
-        : json?.message || `Request failed (${res.status})`,
+        : json?.message || json?.error?.message || `Request failed (${res.status})`, // legacy body or E-7 envelope
     };
   } catch (e: any) {
     // Network/CORS/DNS/connection refused etc.
@@ -197,3 +201,10 @@ const api = {
 };
 
 export default api;
+
+/** The machine-readable error code of a failed call (E-7 envelope or legacy `{ code }`), if any. */
+export function apiErrorCode(r: { ok: boolean; json: unknown }): string | null {
+  if (r.ok) return null;
+  const j = r.json as { code?: string; error?: { code?: string } } | null;
+  return j?.error?.code ?? j?.code ?? null;
+}

@@ -6,13 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { CheckCircle2, Home, Search, Shield, Sparkles } from "lucide-react";
 
 export const metadata = {
+  alternates: { canonical: "/about" },
   title: "About Us | CribSpot Kenya",
   description: "Learn more about CribSpot Kenya — a product of CribSpot Africa Limited.",
 };
 
 export default function AboutPage() {
   return (
-    <main className="container py-10">
+    <div className="container py-10">
       <section className="space-y-6">
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
@@ -23,20 +24,20 @@ export default function AboutPage() {
             Making it easier to find your next place.
           </h1>
           <p className="text-gray-600 max-w-3xl">
-            CribSpot Kenya helps renters discover available spaces, and helps listers showcase properties to the right
-            audience — with a clean listing flow, smart filters, and fast browsing across counties, constituencies, and
-            areas (estates / localities).
+            CribSpot Kenya brings two services together: monthly rentals for people looking for a home, and BnB stays for
+            people who need a place for a few nights. Listers and hosts reach the right audience, with clear filters
+            across counties, constituencies and areas (estates / localities).
           </p>
 
           <div className="flex flex-wrap gap-2">
             <Button asChild className="bg-brand-blue text-white hover:bg-black">
-              <Link href="/browse?page=1&limit=12">Browse Listings</Link>
+              <Link href="/rentals">Find a rental</Link>
             </Button>
             <Button asChild variant="outline">
-              <Link href="/dashboard/lister/list">List a Property</Link>
+              <Link href="/stays">Find a stay</Link>
             </Button>
             <Button asChild variant="outline">
-              <Link href="/contact">Contact Us</Link>
+              <Link href="/list-property">List your space</Link>
             </Button>
           </div>
         </div>
@@ -53,7 +54,7 @@ export default function AboutPage() {
             </CardHeader>
             <CardContent className="text-sm text-gray-600 space-y-2">
               <p>
-                We combine structured admin locations with real “on-the-ground” neighborhood names, so renters can search
+                We combine structured admin locations with real “on-the-ground” neighborhood names, so customers can search
                 the way they naturally talk.
               </p>
               <ul className="space-y-1">
@@ -75,22 +76,21 @@ export default function AboutPage() {
                 <Home className="h-5 w-5" /> Listing made simple
               </CardTitle>
               <CardDescription>
-                A guided flow for listers with drafts, image uploads, and subscription quota checks.
+                A guided flow for rentals and BnB stays, with drafts and photo uploads.
               </CardDescription>
             </CardHeader>
             <CardContent className="text-sm text-gray-600 space-y-2">
               <p>
-                Listers can save drafts and come back later. Publishing consumes quota only when a listing is actually
-                posted.
+                Save a draft and come back later. A listing uses one allowance from your package only when you publish it.
               </p>
               <ul className="space-y-1">
                 <li className="flex gap-2">
                   <CheckCircle2 className="h-4 w-4 mt-0.5" />
-                  Drafts + autosave
+                  Drafts you can finish later
                 </li>
                 <li className="flex gap-2">
                   <CheckCircle2 className="h-4 w-4 mt-0.5" />
-                  Subscription & featured slot controls
+                  Rental, BnB and Mixed packages
                 </li>
               </ul>
             </CardContent>
@@ -107,13 +107,13 @@ export default function AboutPage() {
             </CardHeader>
             <CardContent className="text-sm text-gray-600 space-y-2">
               <p>
-                We take security and data protection seriously. Access is controlled via authenticated sessions and role
-                permissions.
+                We take security and data protection seriously. Contact details are revealed on request, and a stay&apos;s exact
+                address is shared only once a booking is confirmed.
               </p>
               <ul className="space-y-1">
                 <li className="flex gap-2">
                   <CheckCircle2 className="h-4 w-4 mt-0.5" />
-                  Authenticated actions + permissions
+                  Private details shared only when needed
                 </li>
                 <li className="flex gap-2">
                   <CheckCircle2 className="h-4 w-4 mt-0.5" />
@@ -133,9 +133,9 @@ export default function AboutPage() {
           </CardHeader>
           <CardContent className="text-gray-600 text-sm space-y-3">
             <p>
-              We’re building CribSpot Kenya to remove friction from the rental journey — from discovering options to
-              connecting with listers. Our goal is to support renters with better search and help listers with visibility
-              and tools that feel modern, not stressful.
+              We’re building CribSpot Kenya to remove friction from finding a place — whether for months or for nights — from
+              discovering options to agreeing with the lister or host. Our goal is to support customers with better search and
+              give listers and hosts visibility and tools that feel modern, not stressful.
             </p>
             <p>
               CribSpot Kenya is a product of <span className="font-semibold text-gray-900">CribSpot Africa Limited</span>,
@@ -153,6 +153,6 @@ export default function AboutPage() {
           </CardContent>
         </Card>
       </section>
-    </main>
+    </div>
   );
 }

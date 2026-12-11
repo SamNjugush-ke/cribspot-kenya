@@ -1,229 +1,106 @@
-// frontend/src/app/list-property/page.tsx
-"use client";
+'use client';
+// frontend/src/app/list-property/page.tsx — "List your space" (W4-B3f): what listers and hosts can do, the
+// three steps, and the way in for each kind of visitor. Packages are bought in the lister/host billing page.
+import { formatDays, usePlatformRules, within } from '@/lib/platformRules';
+import Link from 'next/link';
+import { BedDouble, Building2, CheckCircle2 } from 'lucide-react';
+import { PackageGrid } from '@/components/billing/PackageGrid';
+import { usePublicPlans } from '@/components/billing/usePublicPlans';
+import { Button } from '@/components/ui/button';
+import { useSessionUser } from '@/lib/session';
+import { loginTo } from '@/lib/routes';
 
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
-import { apiGet } from "@/lib/api";
-import EP from "@/lib/endpoints";
-import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { CheckCircle2, LockKeyhole, LogIn, UserPlus } from "lucide-react";
-
-type Plan = {
-  id: string;
-  name: string;
-  price: number;
-  durationInDays: number;
-  totalListings: number;
-  featuredListings: number;
-  isActive?: boolean;
-};
-
-type MinimalUser = {
-  id?: string;
-  name?: string;
-  email?: string;
-  role?: string;
-};
-
-function safeReadUser(): MinimalUser | null {
-  if (typeof window === "undefined") return null;
-
-  try {
-    const raw = localStorage.getItem("rk_user");
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function formatListings(listings: number) {
-  if (listings >= 100000) return "Unlimited listings";
-  return `${listings} listing${listings === 1 ? "" : "s"}`;
-}
-
-export default function ListPropertyGatePage() {
-  const router = useRouter();
-
-  const [user, setUser] = useState<MinimalUser | null>(null);
-  const [hasToken, setHasToken] = useState(false);
-  const [plans, setPlans] = useState<Plan[]>([]);
-  const [loadingPlans, setLoadingPlans] = useState(true);
-
-  useEffect(() => {
-    setUser(safeReadUser());
-    setHasToken(!!localStorage.getItem("rk_token"));
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-
-    apiGet<Plan[]>(EP.plans)
-      .then(({ ok, json }) => {
-        if (!alive) return;
-        const arr = ok && Array.isArray(json) ? json : [];
-        setPlans(arr.filter((p) => p.isActive !== false));
-      })
-      .finally(() => {
-        if (alive) setLoadingPlans(false);
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const role = useMemo(() => String(user?.role || "").toUpperCase(), [user?.role]);
-  const loggedIn = hasToken;
-
-  function goToBilling() {
-    if (!loggedIn) {
-      router.push("/login?next=%2Fdashboard%2Flister%2Fbilling");
-      return;
-    }
-
-    router.push("/dashboard/lister/billing");
-  }
+export default function ListYourSpacePage() {
+  const rules = usePlatformRules();
+  const user = useSessionUser();
+  const { plans } = usePublicPlans();
+  const role = String(user?.role || '').toUpperCase();
 
   return (
-    <main className="container py-10 space-y-8">
-      <section className="rounded-3xl border bg-white p-6 shadow-sm">
-        <div className="grid gap-6 lg:grid-cols-[1.4fr_0.8fr] lg:items-center">
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-full bg-brand-blue/10 px-3 py-1 text-sm font-medium text-brand-blue">
-              <LockKeyhole className="h-4 w-4" />
-              Account required before payment
-            </div>
-
-            <h1 className="text-3xl font-bold tracking-tight">
-              List your property on CribSpot Kenya
-            </h1>
-
-            <p className="max-w-2xl text-sm leading-6 text-gray-600">
-              To avoid orphan payments, packages can only be bought from a logged-in
-              Lister account. Sign up or log in first, then continue to billing and
-              publish your listing from your dashboard.
-            </p>
-
-            {loggedIn ? (
-              <div className="rounded-2xl border border-green-200 bg-green-50 p-4 text-sm text-green-800">
-                <div className="font-semibold">You are signed in.</div>
-                <div>
-                  Continue to billing to buy or manage a package. After payment,
-                  you can list from your Lister dashboard.
-                </div>
+    <div className="mx-auto max-w-7xl px-4 py-8 md:py-12">
+      <section className="grid gap-6 lg:grid-cols-[1.3fr_1fr] lg:items-center">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight md:text-4xl">List your space on CribSpot</h1>
+          <p className="mt-3 max-w-2xl text-muted-foreground">Let a home for months, or host guests for nights. One lister / host account covers both, with separate workspaces for your rentals and your BnB stays.</p>
+          <div className="mt-5">
+            {role === 'LISTER' ? (
+              <div className="flex flex-wrap gap-2">
+                <Button asChild>
+                  <Link href="/dashboard/lister/list">Add a rental</Link>
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link href="/dashboard/lister/stays/new">Add a BnB stay</Link>
+                </Button>
+                <Button variant="ghost" asChild>
+                  <Link href="/dashboard/lister/billing">Packages and billing</Link>
+                </Button>
               </div>
+            ) : user ? (
+              <p className="rounded-xl border bg-secondary p-4 text-sm">
+                You are signed in with a {role === 'RENTER' ? 'customer' : 'staff'} account. Listing needs a lister / host account: sign out and create one with another email address.
+              </p>
             ) : (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                <div className="font-semibold">You are not signed in.</div>
-                <div>
-                  Create a Lister account or log in before buying a package.
-                </div>
+              <div className="flex flex-wrap gap-2">
+                <Button asChild>
+                  <Link href="/signup">Create a lister account</Link>
+                </Button>
+                <Button variant="outline" asChild>
+                  <Link href={loginTo('/dashboard/lister')}>Sign in</Link>
+                </Button>
               </div>
             )}
-
-            <div className="flex flex-wrap gap-2">
-              {!loggedIn ? (
-                <>
-                  <Link href="/signup?next=%2Fdashboard%2Flister%2Fbilling">
-                    <Button className="bg-brand-blue text-white">
-                      <UserPlus className="mr-2 h-4 w-4" />
-                      Sign up as Lister
-                    </Button>
-                  </Link>
-
-                  <Link href="/login?next=%2Fdashboard%2Flister%2Fbilling">
-                    <Button variant="outline">
-                      <LogIn className="mr-2 h-4 w-4" />
-                      Login
-                    </Button>
-                  </Link>
-                </>
-              ) : (
-                <Button className="bg-brand-blue text-white" onClick={goToBilling}>
-                  Go to billing
-                </Button>
-              )}
-            </div>
-
-            {loggedIn && role && role !== "LISTER" ? (
-              <p className="text-xs text-gray-500">
-                Signed in as <b>{role}</b>. If this account cannot list properties,
-                use a Lister account or update the user role from admin.
-              </p>
-            ) : null}
           </div>
+        </div>
+        <ol className="space-y-3 rounded-2xl bg-brand-blue p-6 text-white">
+          {['Create your lister / host account and confirm your email.', 'Choose a Rental, BnB or Mixed package in billing and pay with M-PESA.', 'Add your listing with photos, publish it and answer enquiries and booking requests.'].map((t, i) => (
+            <li key={t} className="flex gap-3">
+              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-xs font-bold text-brand-blue">{i + 1}</span>
+              <span>{t}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
 
-          <div className="rounded-3xl bg-brand-blue p-6 text-white">
-            <div className="text-sm opacity-80">Simple flow</div>
-            <div className="mt-3 space-y-3 text-sm">
-              <div className="flex gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4" />
-                <span>Create or log into your Lister account</span>
-              </div>
-              <div className="flex gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4" />
-                <span>Buy package from the billing page</span>
-              </div>
-              <div className="flex gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4" />
-                <span>List, publish, and track your property</span>
-              </div>
-            </div>
-          </div>
+      <section className="mt-10 grid gap-4 md:grid-cols-2">
+        <div className="rounded-xl border bg-white p-5">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <Building2 className="h-5 w-5 text-brand-blue" aria-hidden /> Monthly rentals
+          </h2>
+          <ul className="mt-3 space-y-2 text-sm">
+            {['Units with monthly rent, bedrooms and bathrooms', 'Visitors reveal your phone or email, or message you', 'Feature a listing to show it first'].map((t) => (
+              <li key={t} className="flex gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-blue" aria-hidden /> {t}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="rounded-xl border bg-white p-5">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <BedDouble className="h-5 w-5 text-brand-blue" aria-hidden /> BnB stays
+          </h2>
+          <ul className="mt-3 space-y-2 text-sm">
+            {['Nightly price, one-off fees and discounts, and your calendar', `Guests request; you accept ${within(rules.bnb.timing.hostAnswerHours)} and choose when they pay`, `Pay now: guests pay CribSpot by M-PESA; you receive it less CribSpot's fee (${rules.currentFee?.description ?? '4%'}) ${rules.payments.releaseDelayDays ? `${formatDays(rules.payments.releaseDelayDays)} after check-in` : 'from the check-in date'}. On arrival or at check-out, guests pay you directly`].map((t) => (
+              <li key={t} className="flex gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-blue" aria-hidden /> {t}
+              </li>
+            ))}
+          </ul>
         </div>
       </section>
 
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-xl font-bold">Available packages</h2>
-          <p className="text-sm text-gray-600">
-            Package purchase is completed inside your Lister billing page.
-          </p>
-        </div>
-
-        {loadingPlans ? (
-          <div className="grid gap-6 md:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <div key={i} className="h-56 animate-pulse rounded-2xl border bg-gray-100" />
-            ))}
-          </div>
-        ) : (
-          <div className="grid gap-6 md:grid-cols-3">
-            {plans.map((p) => (
-              <Card
-                key={p.id}
-                className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm"
-              >
-                <div className="space-y-3">
-                  <div className="text-xl font-bold">{p.name}</div>
-
-                  <div className="text-3xl font-extrabold text-brand-blue">
-                    KES {Number(p.price || 0).toLocaleString()}
-                  </div>
-
-                  <ul className="space-y-1 text-sm text-gray-700">
-                    <li>{p.durationInDays} days</li>
-                    <li>{formatListings(p.totalListings)}</li>
-                    <li>{p.featuredListings} featured listing slot(s)</li>
-                  </ul>
-
-                  <Button className="mt-3 w-full bg-brand-blue text-white" onClick={goToBilling}>
-                    {loggedIn ? "Go to billing" : "Login to buy"}
-                  </Button>
-                </div>
-              </Card>
-            ))}
-
-            {!plans.length ? (
-              <div className="rounded-2xl border bg-white p-6 text-sm text-gray-600">
-                No active packages are currently available.
-              </div>
-            ) : null}
-          </div>
-        )}
-      </section>
-    </main>
+      {plans && plans.length > 0 && (
+        <section className="mt-10">
+          <h2 className="mb-3 text-xl font-bold tracking-tight md:text-2xl">Packages</h2>
+          <PackageGrid
+            plans={plans}
+            action={() => (
+              <Button variant="outline" className="w-full" asChild>
+                <Link href={role === 'LISTER' ? '/dashboard/lister/billing' : user ? '/pricing' : loginTo('/dashboard/lister/billing')}>{role === 'LISTER' ? 'Choose in billing' : user ? 'See details' : 'Sign in to buy'}</Link>
+              </Button>
+            )}
+          />
+        </section>
+      )}
+    </div>
   );
 }

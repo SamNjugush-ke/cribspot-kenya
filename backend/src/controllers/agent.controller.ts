@@ -2,6 +2,7 @@
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { AgentStatus } from "@prisma/client";
+import { serverError } from "../lib/http/serverError";
 
 /**
  * GET /api/agents
@@ -39,7 +40,7 @@ export const getApprovedAgents = async (req: Request, res: Response) => {
       pagination: { page: p, perPage: take, total, totalPages: Math.ceil(total / take) },
     });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to fetch agents", error: err });
+    return serverError(res, "Failed to fetch agents", err);
   }
 };
 
@@ -59,7 +60,7 @@ export const getAgentById = async (req: Request, res: Response) => {
     }
     return res.json(profile);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load agent", error: err });
+    return serverError(res, "Failed to load agent", err);
   }
 };
 
@@ -77,7 +78,7 @@ export const getMyAgentProfile = async (req: Request, res: Response) => {
     });
     return res.json(profile ?? null);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load your profile", error: err });
+    return serverError(res, "Failed to load your profile", err);
   }
 };
 
@@ -122,7 +123,7 @@ export const upsertMyAgentProfile = async (req: Request, res: Response) => {
 
     return res.status(existing ? 200 : 201).json(saved);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to save agent profile", error: err });
+    return serverError(res, "Failed to save agent profile", err);
   }
 };
 
@@ -163,7 +164,7 @@ export const updateMyAgentProfile = async (req: Request, res: Response) => {
 
     return res.json(updated);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to update profile", error: err });
+    return serverError(res, "Failed to update profile", err);
   }
 };
 
@@ -195,6 +196,6 @@ export const adminUpdateAgentStatus = async (req: Request, res: Response) => {
 
     return res.json(updated);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to change status", error: err });
+    return serverError(res, "Failed to change status", err);
   }
 };

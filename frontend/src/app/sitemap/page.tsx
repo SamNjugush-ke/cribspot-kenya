@@ -3,15 +3,15 @@ import Link from "next/link";
 export default function SitemapPage() {
   const pages = [
     ["/", "Home"],
-    ["/browse", "Browse Properties"],
-    ["/featured", "Featured Listings"],
+    ["/rentals", "Rentals"],
+    ["/rentals/search?featured=true", "Featured rentals"],
     ["/pricing", "Pricing"],
     ["/list-property", "List Your Property"],
     ["/blog", "Home Hunt Help Blog"],
   ];
 
   return (
-    <main className="mx-auto max-w-4xl px-6 py-12">
+    <div className="mx-auto max-w-4xl px-6 py-12">
       <h1 className="text-3xl font-bold text-slate-900">Sitemap</h1>
       <p className="mt-3 text-slate-600">
         Key public pages on CribSpot Kenya.
@@ -33,6 +33,6 @@ export default function SitemapPage() {
           /sitemap.xml
         </Link>
       </p>
-    </main>
+    </div>
   );
 }

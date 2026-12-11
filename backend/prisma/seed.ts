@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import prisma from "../src/utils/prisma";
 import { Prisma, Role } from "@prisma/client";
+import { seedConfig, SeedConfigError, type SeedConfig } from "./seedConfig";
 
 /** ---------------- Helpers ---------------- */
 function slugify(input: string) {
@@ -62,7 +63,16 @@ async function upsertUser(opts: {
 }
 
 /** ---------------- Seed data ---------------- */
-const SEED_PASSWORD = process.env.SEED_PASSWORD || "Cribspot@123";
+// T-038 (R-H7): no default password; SEED_PASSWORD is required and never printed.
+let SEED: SeedConfig;
+try {
+  SEED = seedConfig(process.env);
+} catch (e) {
+  console.error(e instanceof SeedConfigError ? e.message : e);
+  process.exit(1);
+}
+const SEED_PASSWORD = SEED.password;
+const seedEmail = (local: string) => `${local}@${SEED.emailDomain}`;
 
 const CATEGORY_NAMES = [
   "Renting Tips",
@@ -247,31 +257,31 @@ async function upsertTags() {
 }
 
 async function seedUsers() {
-  console.log("👤 Seeding users… (password:", SEED_PASSWORD, ")");
+  console.log("👤 Seeding users…");
 
   const superAdmin = await upsertUser({
-    email: "superadmin@cribspot.co.ke",
+    email: seedEmail("superadmin"),
     name: "Raphael Muriuki",
     role: Role.SUPER_ADMIN,
     passwordPlain: SEED_PASSWORD,
   });
 
   const lister = await upsertUser({
-    email: "generallister@cribspot.co.ke",
+    email: seedEmail("generallister"),
     name: "Larry Lister",
     role: Role.LISTER,
     passwordPlain: SEED_PASSWORD,
   });
 
   const edna = await upsertUser({
-    email: "editor@cribspot.co.ke",
+    email: seedEmail("editor"),
     name: "Edna Editor",
     role: Role.EDITOR,
     passwordPlain: SEED_PASSWORD,
   });
 
   const alice = await upsertUser({
-    email: "alice@cribspot.co.ke",
+    email: seedEmail("alice"),
     name: "Alice Editor",
     role: Role.EDITOR,
     passwordPlain: SEED_PASSWORD,
@@ -373,11 +383,7 @@ async function main() {
   await seedBlogs(catMap, tagMap, { EDNA: users.edna.id, ALICE: users.alice.id });
 
   console.log("✅ Seed complete.");
-  console.log("Logins:");
-  console.log(" - SUPER_ADMIN: superadmin@cribspot.co.ke /", SEED_PASSWORD);
-  console.log(" - LISTER:      generallister@cribspot.co.ke /", SEED_PASSWORD);
-  console.log(" - EDITOR:      editor@cribspot.co.ke /", SEED_PASSWORD);
-  console.log(" - EDITOR:      alice@cribspot.co.ke /", SEED_PASSWORD);
+  console.log(`Accounts (their password is the SEED_PASSWORD value; it is never printed): ${["superadmin", "generallister", "editor", "alice"].map(seedEmail).join(", ")}`);
 }
 
 main()

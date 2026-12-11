@@ -13,6 +13,8 @@ export default function Guard({
   const router = useRouter();
   const pathname = usePathname();
   const [loading, setLoading] = useState(true);
+  // W4: depend on the roles' value, not the array (a new array on every parent render restarted the check).
+  const allowedKey = allowed.join('|');
 
   useEffect(() => {
     let mounted = true;
@@ -26,7 +28,7 @@ export default function Guard({
       }
 
       const role = extractRole(me); // ADMIN, SUPER_ADMIN, etc.
-      if (!role || !allowed.includes(role)) {
+      if (!role || !allowedKey.split('|').includes(role)) {
         // fallback if not allowed
         router.push('/dashboard');
         return;
@@ -35,7 +37,7 @@ export default function Guard({
       setLoading(false);
     })();
     return () => { mounted = false; };
-  }, [pathname, router, allowed]);
+  }, [pathname, router, allowedKey]);
 
   if (loading) return <div className="p-6">Loading…</div>;
   return <>{children}</>;

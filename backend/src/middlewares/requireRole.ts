@@ -1,19 +1,19 @@
 import { Request, Response, NextFunction } from "express";
 import { Role } from "@prisma/client";
+import { loadFreshUser } from "../lib/auth/freshUser";
 
+/** Role check on the DATABASE role (T-031): a demotion takes effect on the next request. */
 export const requireRole = (roles: Role | Role[]) => {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const user = req.user;
-
-    if (!user) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
       return res.status(401).json({ message: "Unauthorized" });
     }
 
-    const allowedRoles = Array.isArray(roles) ? roles : [roles];
-   
-    const userRole = user.role as Role;
+    const fresh = await loadFreshUser(req);
+    if (!fresh.ok) return res.status(fresh.status).json(fresh.body);
 
-    if (!allowedRoles.includes(userRole)) {
+    const allowedRoles = Array.isArray(roles) ? roles : [roles];
+    if (!allowedRoles.includes(fresh.user.role)) {
       return res.status(403).json({ message: "Forbidden – Insufficient role" });
     }
 

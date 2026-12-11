@@ -2,7 +2,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import Guard from "@/components/auth/Guard";
+import RequirePermission from "@/components/super/RequirePermission";
 import { apiFetch } from "@/lib/apiClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,14 +13,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { DataTable, EmptyState, FilterTabs, KeyValue, PageHeader, SidePanel, StatusPill, type Column } from "@/components/dashboard/blocks";
+import { roleName } from "@/lib/routes";
+import { dayLabel } from "@/lib/format";
+import { notify } from "@/lib/feedback";
 
 type Role = "SUPER_ADMIN" | "ADMIN" | "LISTER" | "RENTER" | "AGENT" | "EDITOR";
 
@@ -30,10 +26,20 @@ type UserRow = {
   email: string;
   role: Role;
   isBanned?: boolean;
+  deactivatedAt?: string | null;
   createdAt?: string;
 };
 
 const ROLES: Role[] = ["SUPER_ADMIN", "ADMIN", "LISTER", "RENTER", "AGENT", "EDITOR"];
+type RoleTab = "ALL" | "RENTER" | "LISTER" | "AGENT" | "EDITOR" | "STAFF";
+const ROLE_TABS: { value: RoleTab; label: string }[] = [
+  { value: "ALL", label: "All roles" },
+  { value: "RENTER", label: "Customers" },
+  { value: "LISTER", label: "Listers" },
+  { value: "AGENT", label: "Agents" },
+  { value: "EDITOR", label: "Editors" },
+  { value: "STAFF", label: "Staff" },
+];
 
 function clearImpersonationKeys() {
   // Support both conventions used across the project
@@ -47,9 +53,9 @@ function clearImpersonationKeys() {
 
 export default function UsersPage() {
   return (
-    <Guard allowed={["SUPER_ADMIN"]}>
+    <RequirePermission anyOf={["MANAGE_USERS"]}>
       <UsersInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -58,9 +64,9 @@ function UsersInner() {
   const [loading, setLoading] = useState(true);
 
   // filters
-  const [q, setQ] = useState("");
-  const [roleFilter, setRoleFilter] = useState<"ALL" | Role>("ALL");
+  const [roleFilter, setRoleFilter] = useState<RoleTab>("ALL");
   const [banFilter, setBanFilter] = useState<"ALL" | "BANNED" | "ACTIVE">("ALL");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   // create modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -100,7 +106,7 @@ function UsersInner() {
       setItems(arr);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to load users");
+      notify(e?.message || "Failed to load users");
       setItems([]);
     } finally {
       setLoading(false);
@@ -108,16 +114,13 @@ function UsersInner() {
   }
 
   const displayed = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     return items.filter((u) => {
-      const text = `${u.name ?? ""} ${u.email} ${u.role}`.toLowerCase();
-      const okQ = !needle || text.includes(needle);
-      const okRole = roleFilter === "ALL" || u.role === roleFilter;
+      const okRole = roleFilter === "ALL" || (roleFilter === "STAFF" ? u.role === "ADMIN" || u.role === "SUPER_ADMIN" : u.role === roleFilter);
       const banned = !!u.isBanned;
       const okBan = banFilter === "ALL" || (banFilter === "BANNED" ? banned : !banned);
-      return okQ && okRole && okBan;
+      return okRole && okBan;
     });
-  }, [items, q, roleFilter, banFilter]);
+  }, [items, roleFilter, banFilter]);
 
   function openConfirm(opts: {
     title: string;
@@ -141,7 +144,7 @@ function UsersInner() {
       setConfirmOpen(false);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Action failed");
+      notify(e?.message || "Action failed");
     } finally {
       setConfirmBusy(false);
     }
@@ -153,7 +156,11 @@ function UsersInner() {
     const password = cPassword;
 
     if (!email || !password) {
-      alert("Email + password are required");
+      notify("Email + password are required");
+      return;
+    }
+    if (password.length < 10) {
+      notify("Password must be at least 10 characters");
       return;
     }
 
@@ -170,7 +177,7 @@ function UsersInner() {
       await load();
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to create user");
+      notify(e?.message || "Failed to create user");
     }
   }
 
@@ -187,9 +194,10 @@ function UsersInner() {
         </div>
       ),
       action: async () => {
+        // The server needs the target state (before: only `reason` was sent, so "Ban" unbanned).
         await apiFetch(`/api/admin/users/${u.id}/ban`, {
           method: "PATCH",
-          body: JSON.stringify({ reason: confirmReason || undefined }),
+          body: JSON.stringify({ isBanned: next, reason: confirmReason || undefined }),
         });
         await load();
       },
@@ -208,7 +216,7 @@ function UsersInner() {
             <b>{u.email}</b>
           </div>
           <div>
-            {u.role} → <b>{nextRole}</b>
+            {roleName(u.role)} → <b>{roleName(nextRole)}</b>
           </div>
         </div>
       ),
@@ -238,12 +246,12 @@ function UsersInner() {
     const p1 = resetPassword;
     const p2 = resetPassword2;
 
-    if (!p1 || p1.length < 6) {
-      alert("Password must be at least 6 characters");
+    if (!p1 || p1.length < 10) {
+      notify("Password must be at least 10 characters");
       return;
     }
     if (p1 !== p2) {
-      alert("Passwords do not match");
+      notify("Passwords do not match");
       return;
     }
 
@@ -268,10 +276,10 @@ function UsersInner() {
       // Optional: refresh list (not strictly necessary, but keeps UI consistent)
       await load();
 
-      alert("Password reset successfully.");
+      notify("Password reset successfully.");
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to reset password");
+      notify(e?.message || "Failed to reset password");
     } finally {
       setResetBusy(false);
     }
@@ -285,8 +293,8 @@ function UsersInner() {
           <div>
             You’re about to impersonate <b>{u.email}</b>.
           </div>
-          <div className="text-xs text-gray-500">
-            This should be used for support/debug. It will be audited server-side.
+          <div className="text-xs text-[#5F6673]">
+            Use this only to help a user with a problem. Every session is recorded in the audit log.
           </div>
         </div>
       ),
@@ -350,7 +358,7 @@ function UsersInner() {
 
         if (!original) {
           clearImpersonationKeys();
-          alert("No original token found (you may not be impersonating).");
+          notify("No original token found (you may not be impersonating).");
           return;
         }
 
@@ -369,150 +377,122 @@ function UsersInner() {
     return !!(localStorage.getItem("rk_token_impersonator") || localStorage.getItem("rk_impersonator_token"));
   }, []);
 
+  const selected = items.find((u) => u.id === selectedId) ?? null;
+  const statusPill = (u: UserRow) =>
+    u.isBanned ? <StatusPill tone="red">Banned</StatusPill> : u.deactivatedAt ? <StatusPill tone="grey">Deactivated</StatusPill> : <StatusPill tone="green">Active</StatusPill>;
+  const cols: Column<UserRow>[] = [
+    { key: "name", header: "Name", cell: (u) => <strong>{u.name || "—"}</strong> },
+    { key: "email", header: "Email", cell: (u) => u.email },
+    { key: "role", header: "Role", cell: (u) => <StatusPill tone={u.role === "ADMIN" || u.role === "SUPER_ADMIN" ? "blue" : "grey"}>{roleName(u.role)}</StatusPill> },
+    { key: "status", header: "Status", cell: statusPill },
+    { key: "joined", header: "Joined", cell: (u) => <span className="whitespace-nowrap">{u.createdAt ? dayLabel(u.createdAt) : "—"}</span> },
+    {
+      key: "manage",
+      header: "Actions",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (u) => (
+        <Button size="sm" variant={selectedId === u.id ? "default" : "outline"} onClick={() => setSelectedId(u.id)} aria-label={`Manage ${u.name || u.email}`}>
+          Manage
+        </Button>
+      ),
+    },
+  ];
+
   return (
-    <section className="space-y-6">
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-bold">Users</h1>
-          <div className="text-sm text-gray-600">{loading ? "Loading…" : `Total: ${items.length}`}</div>
-        </div>
-
-        <div className="flex gap-2 flex-wrap">
-          <Button variant="outline" onClick={load}>
-            Refresh
-          </Button>
-
-          {isImpersonating && (
-            <Button variant="outline" className="border-red-300 text-red-700" onClick={askStopImpersonation}>
-              Stop Impersonating
+    <section className="space-y-5">
+      <PageHeader
+        title="Users"
+        description={loading ? "Loading…" : `${items.length} accounts`}
+        actions={
+          <>
+            <Button variant="outline" onClick={load}>
+              Refresh
             </Button>
-          )}
+            {isImpersonating && (
+              <Button variant="outline" className="border-red-300 text-red-700" onClick={askStopImpersonation}>
+                Stop impersonating
+              </Button>
+            )}
+            <Button onClick={() => setCreateOpen(true)}>Add a user</Button>
+          </>
+        }
+      />
 
-          <Button className="bg-brand-blue text-white" onClick={() => setCreateOpen(true)}>
-            New User
-          </Button>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          placeholder="Search name/email/role…"
-          className="w-72"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
+      <div className={`grid gap-5 ${selected ? "lg:grid-cols-[minmax(0,1fr)_340px]" : ""}`}>
+        <DataTable
+          caption="Users"
+          rows={displayed}
+          columns={cols}
+          rowKey={(u) => u.id}
+          loading={loading}
+          searchText={(u) => `${u.name ?? ""} ${u.email} ${roleName(u.role)}`}
+          searchLabel="Search name or email"
+          toolbarStart={<FilterTabs label="Role" options={ROLE_TABS} value={roleFilter} onChange={(v) => setRoleFilter(v as RoleTab)} />}
+          filterLabel="Account status"
+          filters={[
+            { value: "ACTIVE", label: "Active" },
+            { value: "BANNED", label: "Banned" },
+            { value: "ALL", label: "All" },
+          ]}
+          filter={banFilter}
+          onFilter={(v) => setBanFilter(v as "ALL" | "BANNED" | "ACTIVE")}
+          empty={<EmptyState title="No users match your filters" />}
         />
 
-        <select className="border rounded px-2 py-2" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as any)}>
-          <option value="ALL">All roles</option>
-          {ROLES.map((r) => (
-            <option key={r} value={r}>
-              {r}
-            </option>
-          ))}
-        </select>
-
-        <select className="border rounded px-2 py-2" value={banFilter} onChange={(e) => setBanFilter(e.target.value as any)}>
-          <option value="ALL">All</option>
-          <option value="ACTIVE">Active</option>
-          <option value="BANNED">Banned</option>
-        </select>
-      </div>
-
-      {/* Table */}
-      <div className="overflow-x-auto rounded-xl border bg-white">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Email</TableHead>
-              <TableHead>Role</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-
-          <TableBody>
-            {loading ? (
-              <TableRow>
-                <TableCell colSpan={5} className="py-10 text-center text-gray-500">
-                  Loading…
-                </TableCell>
-              </TableRow>
-            ) : (
-              <>
-                {displayed.map((u) => (
-                  <TableRow key={u.id}>
-                    <TableCell>{u.name || "—"}</TableCell>
-                    <TableCell className="font-medium">{u.email}</TableCell>
-
-                    <TableCell>
-                      <select
-                        className="border rounded px-2 py-1.5 text-sm"
-                        value={u.role}
-                        onChange={(e) => askChangeRole(u, e.target.value as Role)}
-                      >
-                        {ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    </TableCell>
-
-                    <TableCell>
-                      {u.isBanned ? (
-                        <span className="inline-flex items-center rounded-full bg-red-100 text-red-700 px-2 py-0.5 text-xs">
-                          BANNED
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center rounded-full bg-green-100 text-green-700 px-2 py-0.5 text-xs">
-                          ACTIVE
-                        </span>
-                      )}
-                    </TableCell>
-
-                    <TableCell>
-                      <div className="flex justify-end gap-2 flex-wrap">
-                        <Button size="sm" variant="outline" onClick={() => askResetPassword(u)}>
-                          Reset Password
-                        </Button>
-
-                        <Button size="sm" variant="outline" onClick={() => askImpersonate(u)}>
-                          Impersonate
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className={u.isBanned ? "border-green-300 text-green-700" : "border-red-300 text-red-700"}
-                          onClick={() => askToggleBan(u)}
-                        >
-                          {u.isBanned ? "Unban" : "Ban"}
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+        {selected ? (
+          <SidePanel title={selected.name || selected.email} onClose={() => setSelectedId(null)}>
+            <KeyValue
+              rows={[
+                ["Email", selected.email],
+                ["Role", roleName(selected.role)],
+                ["Status", statusPill(selected)],
+                ["Joined", selected.createdAt ? dayLabel(selected.createdAt) : "—"],
+              ]}
+            />
+            <div>
+              <label htmlFor="user-role" className="text-sm font-medium">
+                Change role
+              </label>
+              <select id="user-role" className="mt-1 h-10 w-full rounded-lg border border-input bg-white px-3 text-sm" value={selected.role} onChange={(e) => askChangeRole(selected, e.target.value as Role)}>
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {roleName(r)}
+                  </option>
                 ))}
-
-                {!displayed.length && (
-                  <TableRow>
-                    <TableCell colSpan={5} className="py-10 text-center text-gray-500">
-                      No users match your filters
-                    </TableCell>
-                  </TableRow>
-                )}
-              </>
-            )}
-          </TableBody>
-        </Table>
+              </select>
+            </div>
+            <div className="flex flex-col gap-2">
+              {selected.deactivatedAt && (
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    await apiFetch(`/api/admin/users/${selected.id}/reactivate`, { method: "PATCH", body: JSON.stringify({}) });
+                    await load();
+                  }}
+                >
+                  Reactivate
+                </Button>
+              )}
+              <Button variant="outline" onClick={() => askResetPassword(selected)}>
+                Reset password
+              </Button>
+              <Button variant="outline" onClick={() => askImpersonate(selected)}>
+                Impersonate
+              </Button>
+              <Button variant="outline" className={selected.isBanned ? "border-green-300 text-green-700" : "border-red-300 text-red-700"} onClick={() => askToggleBan(selected)}>
+                {selected.isBanned ? "Unban" : "Ban"}
+              </Button>
+            </div>
+          </SidePanel>
+        ) : null}
       </div>
 
       {/* Create user dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>New User</DialogTitle>
+            <DialogTitle>Add a user</DialogTitle>
           </DialogHeader>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -525,24 +505,24 @@ function UsersInner() {
             </div>
 
             <div>
-              <select className="border rounded px-2 py-2 w-full" value={cRole} onChange={(e) => setCRole(e.target.value as Role)}>
+              <select aria-label="Role for the new account" className="border rounded px-2 py-2 w-full" value={cRole} onChange={(e) => setCRole(e.target.value as Role)}>
                 {ROLES.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    {roleName(r)}
                   </option>
                 ))}
               </select>
-              <div className="text-xs text-gray-500 mt-1">Primary role</div>
+              <div className="text-xs text-[#5F6673] mt-1">Primary role</div>
             </div>
 
             <div>
               <Input placeholder="Password" type="password" value={cPassword} onChange={(e) => setCPassword(e.target.value)} />
-              <div className="text-xs text-gray-500 mt-1">Temporary password</div>
+              <div className="text-xs text-[#5F6673] mt-1">Temporary password</div>
             </div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
             <Button className="bg-brand-blue text-white" onClick={createUser}>
@@ -616,7 +596,7 @@ function UsersInner() {
                 value={confirmReason}
                 onChange={(e) => setConfirmReason(e.target.value)}
               />
-              <div className="text-xs text-gray-500">
+              <div className="text-xs text-[#5F6673]">
                 Tip: “User forgot password” is a classic.
               </div>
             </div>
@@ -628,7 +608,7 @@ function UsersInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setResetOpen(false)} disabled={resetBusy}>
+            <Button type="button" variant="outline" onClick={() => setResetOpen(false)} disabled={resetBusy}>
               Cancel
             </Button>
             <Button className="bg-brand-blue text-white" onClick={doResetPassword} disabled={resetBusy}>
@@ -654,11 +634,11 @@ function UsersInner() {
               value={confirmReason}
               onChange={(e) => setConfirmReason(e.target.value)}
             />
-            <div className="text-xs text-gray-500">(Captured for audit/debug; backend may ignore it until you enforce everywhere.)</div>
+            <div className="text-xs text-[#5F6673]">It is kept in the audit log with this change.</div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={confirmBusy}>
+            <Button type="button" variant="outline" onClick={() => setConfirmOpen(false)} disabled={confirmBusy}>
               Cancel
             </Button>
             <Button className="bg-brand-blue text-white" onClick={runConfirm} disabled={confirmBusy}>

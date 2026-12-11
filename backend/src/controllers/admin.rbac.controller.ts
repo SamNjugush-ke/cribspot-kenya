@@ -2,6 +2,7 @@
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { resolveEffectivePermissions } from "../utils/rbac";
+import { logError } from "../lib/http/serverError";
 
 /**
  * GET /api/admin/rbac/effective/:userId
@@ -34,7 +35,7 @@ export const getEffectivePermissionsForUser = async (req: Request, res: Response
       sources: resolved.sources,
     });
   } catch (err) {
-    console.error("getEffectivePermissionsForUser error", err);
+    logError("getEffectivePermissionsForUser error", err);
     return res.status(500).json({ error: "Failed to resolve permissions" });
   }
 };

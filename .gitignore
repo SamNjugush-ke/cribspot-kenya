@@ -17,3 +17,22 @@ backend/uploads/
 # build artifacts / zips (IMPORTANT)
 **/*-prod.zip
 **/*.zip
+
+# local database backups (never committed)
+.local-backups/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Local UAT credentials (T-015; never committed)
+backend/.uat/
+
+# Upload folder used by automated tests
+backend/.test-uploads/
+/.local-screens/
+
+# Local AI development documentation
+/CLAUDE.md
+
+# Internal development documentation
+/docs/

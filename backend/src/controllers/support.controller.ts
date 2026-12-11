@@ -1,5 +1,9 @@
 // backend/src/controllers/support.controller.ts
+import { serverError } from "../lib/http/serverError";
+import { emitToUsers } from "../socket/server";
+import { staffIds } from "../modules/messaging/messagingRules";
 import { Request, Response } from "express";
+import { acceptedType, SUPPORT_TYPES, uploadsRoot } from "../lib/files/fileType";
 import prisma from "../utils/prisma";
 import crypto from "crypto";
 import fs from "fs";
@@ -11,25 +15,14 @@ import { Prisma } from "@prisma/client";
  * Ticket files stored under:
  *   uploads/support/tickets/<ticketId>/<filename>
  */
-const RAW_PUBLIC_BASE = process.env.PUBLIC_BASE_URL || "http://localhost:4000";
-function pickPublicBase(raw: string) {
-  const first = raw.split(",").map((s) => s.trim()).find(Boolean);
-  return first || "http://localhost:4000";
-}
-const PUBLIC_BASE = pickPublicBase(RAW_PUBLIC_BASE);
-const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+const UPLOADS_ROOT = uploadsRoot();
 
 function ensureDirSync(dir: string) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-function safeExt(original: string) {
-  const ext = path.extname(original || "").toLowerCase();
-  return ext && ext.length <= 10 ? ext : "";
-}
-
 function filePublicUrl(ticketId: string, filename: string) {
-  return `${PUBLIC_BASE}/uploads/support/tickets/${ticketId}/${filename}`;
+  return `/uploads/support/tickets/${ticketId}/${filename}`; // T-022b: stored relative
 }
 
 function normalizeStatus(input: any): "OPEN" | "CLOSED" {
@@ -104,6 +97,10 @@ function extractFiles(req: Request): Express.Multer.File[] {
     if (f.size > 5 * 1024 * 1024) {
       throw new Error(`FILE_TOO_LARGE:${f.originalname || "file"}`);
     }
+    // Images or PDF only, decided from the content (T-022).
+    if (!acceptedType(f.buffer, SUPPORT_TYPES)) {
+      throw new Error(`UNSUPPORTED_FILE_TYPE:${f.originalname || "file"}`);
+    }
   }
 
   return files;
@@ -121,8 +118,8 @@ function saveTicketFiles(ticketId: string, files: Express.Multer.File[]) {
   const attachments: { url: string; name?: string; size?: number; mime?: string }[] = [];
 
   for (const f of files) {
-    const ext = safeExt(f.originalname) || "";
-    const fname = crypto.randomBytes(10).toString("hex") + ext;
+    const type = acceptedType(f.buffer, SUPPORT_TYPES); // checked in extractFiles()
+    const fname = crypto.randomBytes(10).toString("hex") + (type?.ext ?? "");
     const abs = path.join(dir, fname);
     fs.writeFileSync(abs, f.buffer);
 
@@ -130,7 +127,7 @@ function saveTicketFiles(ticketId: string, files: Express.Multer.File[]) {
       url: filePublicUrl(ticketId, fname),
       name: f.originalname || fname,
       size: f.size,
-      mime: f.mimetype || "application/octet-stream",
+      mime: type?.mime || "application/octet-stream",
     });
   }
 
@@ -180,15 +177,13 @@ async function hydrateTicket(ticketId: string) {
  * - message
  * - file (single) OR files (multiple)
  *
- * Only LISTER can create tickets.
+ * A-56 (W5b): every signed-in user can open a ticket (customers, guests, listers, agents, editors); CribSpot
+ * staff (ADMIN, SUPER_ADMIN) answer them from one queue that shows each user's role.
  */
 export const createTicket = async (req: Request, res: Response) => {
   try {
     const user = req.user;
     if (!user?.id) return res.status(401).json({ message: "Unauthorized" });
-    if (user.role !== "LISTER") {
-      return res.status(403).json({ message: "Only listers can create support tickets." });
-    }
 
     const subject = String((req.body as any)?.subject || "").trim() || "Support Request";
     const category = String((req.body as any)?.category || "").trim() || "General";
@@ -202,6 +197,9 @@ export const createTicket = async (req: Request, res: Response) => {
       const msg = String(e?.message || "");
       if (msg.startsWith("FILE_TOO_LARGE:")) {
         return res.status(400).json({ message: `File too large. Max 5MB. (${msg.split(":")[1]})` });
+      }
+      if (msg.startsWith("UNSUPPORTED_FILE_TYPE:")) {
+        return res.status(415).json({ message: "Unsupported file type. Attach a JPEG, PNG, GIF, WebP image or a PDF." });
       }
       throw e;
     }
@@ -271,9 +269,10 @@ export const createTicket = async (req: Request, res: Response) => {
     }
 
     const full = await hydrateTicket(ticketId);
+    if (full) emitToUsers((await staffIds()).filter((u) => u !== user.id), "support:new", { ticketId: full.id }); // W5 CF-5
     return res.status(201).json(full);
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to create ticket", error: String(err?.message || err) });
+    return serverError(res, "Failed to create ticket", err);
   }
 };
 
@@ -316,7 +315,7 @@ export const listTickets = async (req: Request, res: Response) => {
 
     res.json(tickets);
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to list tickets", error: String(err?.message || err) });
+    serverError(res, "Failed to list tickets", err);
   }
 };
 
@@ -339,7 +338,7 @@ export const getTicket = async (req: Request, res: Response) => {
     const full = await hydrateTicket(id);
     return res.json(full);
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to fetch ticket", error: String(err?.message || err) });
+    serverError(res, "Failed to fetch ticket", err);
   }
 };
 
@@ -376,6 +375,9 @@ export const replyToTicket = async (req: Request, res: Response) => {
       const msg = String(e?.message || "");
       if (msg.startsWith("FILE_TOO_LARGE:")) {
         return res.status(400).json({ message: `File too large. Max 5MB. (${msg.split(":")[1]})` });
+      }
+      if (msg.startsWith("UNSUPPORTED_FILE_TYPE:")) {
+        return res.status(415).json({ message: "Unsupported file type. Attach a JPEG, PNG, GIF, WebP image or a PDF." });
       }
       throw e;
     }
@@ -419,9 +421,11 @@ export const replyToTicket = async (req: Request, res: Response) => {
       await prisma.supportTicket.update({ where: { id }, data: { updatedAt: new Date() } });
     }
 
+    // W5 CF-5: the ticket's owner and CribSpot staff see the reply live (no content in the event).
+    emitToUsers([...new Set([ticket.createdById, ...(await staffIds())])].filter((u) => u !== user.id), "support:new", { ticketId: id, messageId: msg.id });
     return res.status(201).json(msg);
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to reply", error: String(err?.message || err) });
+    serverError(res, "Failed to reply", err);
   }
 };
 
@@ -453,6 +457,6 @@ export const changeTicketStatus = async (req: Request, res: Response) => {
 
     res.json(updated);
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to update status", error: String(err?.message || err) });
+    serverError(res, "Failed to update status", err);
   }
 };

@@ -63,7 +63,7 @@ export default function BlogPreviewPage() {
       <Header />
 
       {/* Blog Content */}
-      <main className="flex-1">
+      <div className="flex-1">
         {/* Cover */}
         {blog.coverImage && (
           <div className="w-full h-72 relative mb-8">
@@ -79,7 +79,7 @@ export default function BlogPreviewPage() {
           {/* Title */}
           <h1 className="text-4xl font-bold mb-3">{blog.title}</h1>
           {blog.author && (
-            <p className="text-gray-500 text-sm mb-6">
+            <p className="text-[#5F6673] text-sm mb-6">
               By {blog.author.name}
             </p>
           )}
@@ -115,7 +115,7 @@ export default function BlogPreviewPage() {
             ))}
           </div>
         </article>
-      </main>
+      </div>
 
       {/* Public Footer */}
       <Footer />

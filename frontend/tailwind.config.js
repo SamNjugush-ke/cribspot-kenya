@@ -5,6 +5,9 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        // W7-1 (WCAG 1.4.3): Tailwind's gray-500 (#6B7280) is 4.39:1 on gray-100 surfaces; this shade keeps the same
+        // hue and reaches 5.3:1 on gray-100 and 5.9:1 on white. Every other gray is Tailwind's default.
+        gray: { ...require("tailwindcss/colors").gray, 500: "#5F6673" },
         brand: {
           blue: "#004AAD",
           red: "#D62828",
@@ -46,16 +49,13 @@ module.exports = {
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
-        chart: {
-          "1": "hsl(var(--chart-1))",
-          "2": "hsl(var(--chart-2))",
-          "3": "hsl(var(--chart-3))",
-          "4": "hsl(var(--chart-4))",
-          "5": "hsl(var(--chart-5))",
-        },
+      },
+      fontFamily: {
+        sans: ["var(--font-inter)", "ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Arial", "sans-serif"],
       },
       boxShadow: {
         soft: "0 6px 24px rgba(0,0,0,0.06)",
+        card: "0 1px 2px rgba(16,24,40,0.06), 0 1px 3px rgba(16,24,40,0.08)",
       },
       borderRadius: {
         xl2: "1.25rem",

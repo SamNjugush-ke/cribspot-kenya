@@ -2,7 +2,7 @@
 
 import { Suspense, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import api from "@/lib/api";
+import { api } from "@/lib/api/client";
 
 export default function ResetPasswordPage() {
   return (
@@ -38,8 +38,8 @@ function Inner() {
       return;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (password.length < 10) {
+      setError("Password must be at least 10 characters.");
       return;
     }
 
@@ -50,10 +50,11 @@ function Inner() {
 
     setLoading(true);
     try {
-      const res = await api.post("/api/auth/reset-password", { token, password });
+      // Typed contract (T-039a): POST /api/auth/reset-password
+      const { data, error } = await api.POST("/api/auth/reset-password", { body: { token, password } });
 
-      if (!res.ok) {
-        setError((res.data as any)?.message || res.error || "Failed to reset password.");
+      if (!data) {
+        setError((error as { message?: string } | undefined)?.message || "Failed to reset password.");
         return;
       }
 
@@ -96,7 +97,7 @@ function Inner() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
-          minLength={6}
+          minLength={10}
         />
         <input
           className="w-full border rounded-lg px-3 py-2"
@@ -105,7 +106,7 @@ function Inner() {
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
           required
-          minLength={6}
+          minLength={10}
         />
 
         <button

@@ -2,6 +2,7 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import type { Permission } from "@/types/rbac";
+import { PERMISSION_LABELS } from "@/lib/rbac";
 
 export default function PermGroup({ title, items, value, onToggle }:{ title:string; items:Permission[]; value:Permission[]; onToggle:(p:Permission)=>void; }) {
   const allChecked = items.every(p => value.includes(p));
@@ -23,7 +24,9 @@ export default function PermGroup({ title, items, value, onToggle }:{ title:stri
           return (
             <label key={p} className="flex items-center gap-2 text-sm">
               <Checkbox checked={checked} onCheckedChange={()=>onToggle(p)} />
-              <span>{p}</span>
+              <span>
+                {PERMISSION_LABELS[p] ?? p} <span className="text-xs text-muted-foreground">({p})</span>
+              </span>
             </label>
           );
         })}

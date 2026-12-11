@@ -1,5 +1,12 @@
 //backend/src/routes/upload.routes.ts
-import express from "express";
+// CMS media endpoints (mounted at /api/upload and /api/uploads). Locked down in W1-13 (T-022, R-C3):
+//  - editors only (EDITOR, ADMIN, SUPER_ADMIN) for listing, uploading and deleting;
+//  - `dir` is an allow-list (blog, misc): no path is ever built from client input;
+//  - the file type comes from the content (magic bytes), the extension and name from the server;
+//  - delete only removes a file strictly inside the CMS folders (realpath containment).
+// URLs and response shapes are unchanged (SC-9).
+import express, { type Response } from "express";
+import { acceptedType, IMAGE_TYPES, resolveInside, uploadsRoot } from "../lib/files/fileType";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -7,15 +14,23 @@ import { promises as fsp } from "fs";
 import crypto from "crypto";
 import { verifyToken } from "../middlewares/verifyToken";
 import { requireAuth } from "../middlewares/requireAuth";
-import { uploadBlogImage } from "../controllers/upload.controller";
+import { requireRole } from "../middlewares/requireRole";
+import { logger } from "../lib/logger";
 
 const router = express.Router();
 
 /* -------------------- Config -------------------- */
-const PUBLIC_BASE = process.env.PUBLIC_BASE_URL || "http://localhost:4000";
-const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+// T-022b (R-M24): URLs are relative; the web app resolves them against the API origin.
+const PUBLIC_BASE = "";
+const UPLOADS_ROOT = uploadsRoot();
 const MISC_DIR = path.join(UPLOADS_ROOT, "misc");
 const BLOG_DIR = path.join(UPLOADS_ROOT, "blogs");
+
+/** The only folders the CMS media endpoints may read, write or delete in. */
+const CMS_DIRS: Record<string, string> = { blog: BLOG_DIR, misc: MISC_DIR };
+
+/** Editors and admins only. */
+const cmsOnly = [verifyToken, requireAuth, requireRole(["EDITOR", "ADMIN", "SUPER_ADMIN"])];
 
 // Ensure base directories exist
 function ensureDirSync(dir: string) {
@@ -28,33 +43,45 @@ ensureDirSync(BLOG_DIR);
 /* -------------------- Multer -------------------- */
 const uploader = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 }, // 5MB, one file
 });
+
+function cmsDir(raw: unknown): string | null {
+  const dir = String(raw ?? "blog");
+  return Object.prototype.hasOwnProperty.call(CMS_DIRS, dir) ? CMS_DIRS[dir] : null;
+}
+
+const UNSUPPORTED = "Unsupported file type. Upload a JPEG, PNG, GIF or WebP image.";
+
+/** Writes an image whose type is verified from its content; returns null after answering 415. */
+function writeImage(file: Express.Multer.File, targetDir: string, res: Response) {
+  const type = acceptedType(file.buffer, IMAGE_TYPES);
+  if (!type) {
+    res.status(415).json({ message: UNSUPPORTED });
+    return null;
+  }
+  ensureDirSync(targetDir);
+  const name = `${crypto.randomBytes(10).toString("hex")}${type.ext}`;
+  fs.writeFileSync(path.join(targetDir, name), file.buffer);
+  return { name, mime: type.mime };
+}
 
 /* -------------------- Routes -------------------- */
 
 /**
  * GET /api/uploads?dir=blog&q=...
- * Returns { files: [{ url, path, filename, size, mime, createdAt }] }
+ * Returns { files: [{ url, path, filename, size, createdAt }] }
  */
-router.get("/", verifyToken, async (req, res) => {
+router.get("/", ...cmsOnly, async (req, res) => {
   try {
-    const dir = String(req.query.dir || "blog");
+    const target = cmsDir(req.query.dir);
+    if (!target) return res.status(400).json({ message: "Invalid dir. Use blog or misc." });
     const q = String(req.query.q || "").toLowerCase();
-
-    const target =
-      dir === "blog"
-        ? BLOG_DIR
-        : dir === "misc"
-        ? MISC_DIR
-        : path.join(UPLOADS_ROOT, dir);
 
     ensureDirSync(target);
 
-    const files = await fsp.readdir(target);
-    const filtered = q
-      ? files.filter((f) => f.toLowerCase().includes(q))
-      : files;
+    const files = (await fsp.readdir(target, { withFileTypes: true })).filter((d) => d.isFile()).map((d) => d.name);
+    const filtered = q ? files.filter((f) => f.toLowerCase().includes(q)) : files;
 
     const out = await Promise.all(
       filtered.map(async (filename) => {
@@ -82,38 +109,26 @@ router.get("/", verifyToken, async (req, res) => {
  * POST /api/uploads?dir=blog  (FormData file)
  * Returns { url, filename, size, mimeType }
  */
-router.post("/", verifyToken, uploader.single("file"), async (req, res) => {
+router.post("/", ...cmsOnly, uploader.single("file"), async (req, res) => {
   try {
-    const dir = String(req.query.dir || "blog");
+    const target = cmsDir(req.query.dir);
+    if (!target) return res.status(400).json({ message: "Invalid dir. Use blog or misc." });
     const file = req.file as Express.Multer.File | undefined;
     if (!file) {
       return res.status(400).json({ message: "No file uploaded. Use field name 'file'." });
     }
 
-    const target =
-      dir === "blog"
-        ? BLOG_DIR
-        : dir === "misc"
-        ? MISC_DIR
-        : path.join(UPLOADS_ROOT, dir);
+    const saved = writeImage(file, target, res);
+    if (!saved) return;
 
-    ensureDirSync(target);
-
-    const rawExt = path.extname(file.originalname || "").toLowerCase();
-    const ext = rawExt || ".jpg";
-    const name = `${crypto.randomBytes(10).toString("hex")}${ext}`;
-    const abs = path.join(target, name);
-
-    fs.writeFileSync(abs, file.buffer);
-
-    const rel = path.relative(UPLOADS_ROOT, abs).replace(/\\/g, "/");
+    const rel = path.relative(UPLOADS_ROOT, path.join(target, saved.name)).replace(/\\/g, "/");
     const url = `${PUBLIC_BASE}/uploads/${rel}`;
 
     return res.status(201).json({
       url,
-      filename: name,
+      filename: saved.name,
       size: file.size,
-      mimeType: file.mimetype,
+      mimeType: saved.mime,
     });
   } catch (e) {
     return res.status(500).json({ message: "Upload failed" });
@@ -122,80 +137,68 @@ router.post("/", verifyToken, uploader.single("file"), async (req, res) => {
 
 /**
  * DELETE /api/uploads?path=<absolute-path>
- * IMPORTANT: ensure delete is limited to uploads folder.
+ * Only a file strictly inside the CMS folders (blogs, misc) can be deleted.
  */
-router.delete("/", verifyToken, async (req, res) => {
+router.delete("/", ...cmsOnly, async (req, res) => {
   try {
     const p = String(req.query.path || "");
     if (!p) return res.status(400).json({ message: "Missing path" });
 
-    const resolved = path.resolve(p);
-    if (!resolved.startsWith(UPLOADS_ROOT)) {
-      return res.status(403).json({ message: "Forbidden" });
-    }
+    // The path must resolve (symlinks followed) strictly inside one of the CMS folders.
+    const resolved = Object.values(CMS_DIRS)
+      .map((dir) => resolveInside(dir, p))
+      .find((r): r is string => r !== null);
+    if (!resolved) return res.status(400).json({ message: "Invalid path" });
+
+    const st = await fsp.stat(resolved).catch(() => null);
+    if (!st || !st.isFile()) return res.status(404).json({ message: "File not found" });
 
     await fsp.unlink(resolved);
+    logger.info({ userId: req.user?.id, file: path.relative(UPLOADS_ROOT, resolved) }, "[uploads] CMS file deleted");
     return res.json({ message: "Deleted" });
   } catch (e) {
     return res.status(500).json({ message: "Delete failed" });
   }
 });
 
-
-
 /**
  * POST /api/uploads/image (misc)
  */
-router.post(
-  "/image",
-  verifyToken,
-  uploader.single("file"),
-  async (req, res) => {
-    try {
-      const file = req.file as Express.Multer.File | undefined;
-      if (!file) {
-        return res
-          .status(400)
-          .json({ message: "No file uploaded. Use field name 'file'." });
-      }
-
-      const rawExt = path.extname(file.originalname || "").toLowerCase();
-      const ext = rawExt || ".jpg";
-      const name = `${crypto.randomBytes(10).toString("hex")}${ext}`;
-      const abs = path.join(MISC_DIR, name);
-
-      fs.writeFileSync(abs, file.buffer);
-
-      const url = `${PUBLIC_BASE}/uploads/misc/${name}`;
-      return res.status(201).json({
-        message: "Uploaded",
-        url,
-        filename: name,
-        size: file.size,
-        mimeType: file.mimetype,
-      });
-    } catch (err) {
-      console.error("Upload error:", err);
-      return res
-        .status(500)
-        .json({ message: "Upload failed", error: (err as Error).message });
+router.post("/image", ...cmsOnly, uploader.single("file"), async (req, res) => {
+  try {
+    const file = req.file as Express.Multer.File | undefined;
+    if (!file) {
+      return res.status(400).json({ message: "No file uploaded. Use field name 'file'." });
     }
+
+    const saved = writeImage(file, MISC_DIR, res);
+    if (!saved) return;
+
+    const url = `${PUBLIC_BASE}/uploads/misc/${saved.name}`;
+    return res.status(201).json({
+      message: "Uploaded",
+      url,
+      filename: saved.name,
+      size: file.size,
+      mimeType: saved.mime,
+    });
+  } catch (err) {
+    logger.error({ err }, "[uploads] image upload failed");
+    return res.status(500).json({ message: "Upload failed" });
   }
-);
+});
 
 /**
  * GET /api/uploads/misc
  */
-router.get("/misc", (_req, res) => {
+router.get("/misc", ...cmsOnly, (_req, res) => {
   try {
     ensureDirSync(MISC_DIR);
-    const files = fs.readdirSync(MISC_DIR);
+    const files = fs.readdirSync(MISC_DIR, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name);
     const urls = files.map((f) => `${PUBLIC_BASE}/uploads/misc/${f}`);
     res.json({ count: files.length, files: urls });
   } catch (err) {
-    res
-      .status(500)
-      .json({ message: "Failed to list uploads", error: (err as Error).message });
+    res.status(500).json({ message: "Failed to list uploads" });
   }
 });
 
@@ -203,79 +206,49 @@ router.get("/misc", (_req, res) => {
  * POST /api/uploads/editor-image
  * Editor.js compatible
  */
-router.post(
-  "/editor-image",
-  verifyToken,
-  requireAuth,
-  uploader.single("file"),
-  async (req, res) => {
-    try {
-      const file = req.file as Express.Multer.File | undefined;
-      if (!file) return res.status(400).json({ success: 0, message: "No file" });
+router.post("/editor-image", ...cmsOnly, uploader.single("file"), async (req, res) => {
+  try {
+    const file = req.file as Express.Multer.File | undefined;
+    if (!file) return res.status(400).json({ success: 0, message: "No file" });
 
-      const allowed = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
-      const ext = (path.extname(file.originalname || "") || "").toLowerCase();
-      if (!allowed.includes(ext)) {
-        return res
-          .status(400)
-          .json({ success: 0, message: "Invalid file type" });
-      }
+    const type = acceptedType(file.buffer, IMAGE_TYPES);
+    if (!type) return res.status(415).json({ success: 0, message: UNSUPPORTED });
 
-      const dir = path.join(process.cwd(), "uploads");
-      await fsp.mkdir(dir, { recursive: true });
+    await fsp.mkdir(UPLOADS_ROOT, { recursive: true });
+    const name = `${Date.now()}-${crypto.randomBytes(6).toString("hex")}${type.ext}`;
+    await fsp.writeFile(path.join(UPLOADS_ROOT, name), file.buffer);
 
-      const name = `${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`;
-      const full = path.join(dir, name);
-      await fsp.writeFile(full, file.buffer);
-
-      const url = `${PUBLIC_BASE}/uploads/${name}`;
-      res.json({ success: 1, file: { url } });
-    } catch (e) {
-      console.error("editor-image upload failed:", e);
-      res.status(500).json({ success: 0, message: "Upload failed" });
-    }
+    const url = `${PUBLIC_BASE}/uploads/${name}`;
+    res.json({ success: 1, file: { url } });
+  } catch (e) {
+    logger.error({ err: e }, "[uploads] editor-image upload failed");
+    res.status(500).json({ success: 0, message: "Upload failed" });
   }
-);
+});
 
 /**
  * POST /api/uploads/blog-image
  * Save blog featured image in /uploads/blogs
  */
-router.post(
-  "/blog-image",
-  verifyToken,
-  uploader.single("file"),
-  async (req, res) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({ message: "No file uploaded" });
-      }
-      ensureDirSync(BLOG_DIR);
-
-      const rawExt = path.extname(req.file.originalname || "").toLowerCase();
-      const ext = rawExt || ".jpg";
-      const name = `${crypto.randomBytes(10).toString("hex")}${ext}`;
-      const abs = path.join(BLOG_DIR, name);
-
-      fs.writeFileSync(abs, req.file.buffer);
-
-      const url = `${PUBLIC_BASE}/uploads/blogs/${name}`;
-      return res.status(201).json({
-        url,
-        filename: name,
-        size: req.file.size,
-        mimeType: req.file.mimetype,
-      });
-    } catch (err) {
-      console.error("Blog upload error:", err);
-      return res
-        .status(500)
-        .json({ message: "Failed to upload blog image", error: (err as Error).message });
+router.post("/blog-image", ...cmsOnly, uploader.single("file"), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: "No file uploaded" });
     }
+    const saved = writeImage(req.file, BLOG_DIR, res);
+    if (!saved) return;
+
+    const url = `${PUBLIC_BASE}/uploads/blogs/${saved.name}`;
+    return res.status(201).json({
+      url,
+      filename: saved.name,
+      size: req.file.size,
+      mimeType: saved.mime,
+    });
+  } catch (err) {
+    logger.error({ err }, "[uploads] blog image upload failed");
+    return res.status(500).json({ message: "Failed to upload blog image" });
   }
-);
-
-
-
+});
 
 export default router;

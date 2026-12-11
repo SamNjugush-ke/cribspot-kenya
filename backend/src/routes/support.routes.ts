@@ -1,5 +1,7 @@
 // backend/src/routes/support.routes.ts
 import { Router } from "express";
+import { legacyValidate } from "../lib/http/legacyValidate";
+import * as M from "../modules/messaging/messaging.schemas";
 import multer from "multer";
 import { verifyToken } from "../middlewares/verifyToken";
 import { requireAuth } from "../middlewares/requireAuth";
@@ -31,10 +33,11 @@ router.post(
     { name: "file", maxCount: 1 },
     { name: "files", maxCount: 2 },
   ]),
+  legacyValidate({ body: M.CreateTicketBodySchema }, { message: "Please keep the subject under 200 and the message under 10,000 characters." }),
   createTicket
 );
 
-router.get("/tickets", listTickets);
+router.get("/tickets", legacyValidate({ query: M.TicketListQuerySchema }), listTickets);
 router.get("/tickets/:id", getTicket);
 
 router.post(
@@ -43,9 +46,10 @@ router.post(
     { name: "file", maxCount: 1 },
     { name: "files", maxCount: 2 },
   ]),
+  legacyValidate({ body: M.TicketReplyBodySchema }, { message: "Replies can be up to 10,000 characters." }),
   replyToTicket
 );
 
-router.patch("/tickets/:id/status", changeTicketStatus);
+router.patch("/tickets/:id/status", legacyValidate({ body: M.TicketStatusBodySchema }), changeTicketStatus);
 
 export default router;

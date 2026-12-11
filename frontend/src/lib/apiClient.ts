@@ -1,4 +1,5 @@
 // frontend/src/lib/apiClient.ts
+import { absolutizeUploads } from "@/lib/apiOrigin";
 import { API_BASE } from "@/lib/api";
 
 export type ApiError = {
@@ -52,7 +53,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
   const contentType = res.headers.get("content-type") || "";
   const body = contentType.includes("application/json")
-    ? await res.json().catch(() => null)
+    ? absolutizeUploads(await res.json().catch(() => null)) // T-022b
     : await res.text().catch(() => null);
 
   if (!res.ok) {

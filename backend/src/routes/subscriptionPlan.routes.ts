@@ -1,4 +1,6 @@
 import express from "express";
+import { legacyValidate } from "../lib/http/legacyValidate";
+import { CreatePlanBodySchema, UpdatePlanBodySchema } from "../modules/payments/payments.schemas";
 import {
   createPlan,
   getAllPlans,
@@ -16,8 +18,8 @@ import { requirePermission } from "../middlewares/requirePermission";
 const router = express.Router();
 
 // Admin routes (permission-based)
-router.post("/", verifyToken, requireAuth, requirePermission("MANAGE_PACKAGES"), createPlan);
-router.put("/:id", verifyToken, requireAuth, requirePermission("MANAGE_PACKAGES"), updatePlan);
+router.post("/", verifyToken, requireAuth, requirePermission("MANAGE_PACKAGES"), legacyValidate({ body: CreatePlanBodySchema }), createPlan);
+router.put("/:id", verifyToken, requireAuth, requirePermission("MANAGE_PACKAGES"), legacyValidate({ body: UpdatePlanBodySchema }), updatePlan);
 
 /**
  * Strict toggle (retire/reactivate)

@@ -1,14 +1,16 @@
+import { logger } from "../lib/logger";
 import nodemailer, { Transporter } from "nodemailer";
+import { env } from "../config/env";
 import dns from "node:dns";
 
 dns.setDefaultResultOrder("ipv4first");
 
-const SMTP_HOST = process.env.SMTP_HOST;
-const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
-const SMTP_USER = process.env.SMTP_USER;
-const SMTP_PASS = process.env.SMTP_PASS;
-const MAIL_FROM = process.env.MAIL_FROM || SMTP_USER || "no-reply@cribspot.co.ke";
-const SMTP_DEBUG = String(process.env.SMTP_DEBUG || "").trim() === "1";
+const SMTP_HOST = env.SMTP_HOST;
+const SMTP_PORT = Number(env.SMTP_PORT || 465);
+const SMTP_USER = env.SMTP_USER;
+const SMTP_PASS = env.SMTP_PASS;
+const MAIL_FROM = env.MAIL_FROM || SMTP_USER || "no-reply@cribspot.co.ke";
+const SMTP_DEBUG = String(env.SMTP_DEBUG || "").trim() === "1";
 
 type MailTo = string | string[];
 
@@ -63,42 +65,33 @@ async function verifyCandidate(candidate: Candidate) {
   return transport;
 }
 
-async function bootstrapVerify() {
+/**
+ * Explicit SMTP connectivity check (H-011). Never runs at import time: it is
+ * called from src/index.ts only when SMTP_VERIFY_ON_STARTUP=true. Logs carry
+ * no host, user, sender or recipient (SC-11).
+ */
+export async function verifySmtp(): Promise<boolean> {
   if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
-    console.warn("[MAIL] SMTP not configured (missing SMTP_HOST/SMTP_USER/SMTP_PASS).");
-    return;
+    logger.warn("[MAIL] SMTP not configured (missing SMTP_HOST/SMTP_USER/SMTP_PASS).");
+    return false;
   }
 
   for (const candidate of uniqueCandidates()) {
     try {
-      console.log("[MAIL] verifying SMTP...", {
-        host: candidate.host,
-        port: candidate.port,
-        user: SMTP_USER,
-        from: MAIL_FROM,
-      });
-
-      await verifyCandidate(candidate);
-
-      console.log("[MAIL] SMTP ready:", {
-        host: candidate.host,
-        port: candidate.port,
-      });
-      return;
+      const transport = await verifyCandidate(candidate);
+      try {
+        transport.close();
+      } catch {
+        // closing the verification transport is best-effort
+      }
+      logger.info({ port: candidate.port }, "[MAIL] SMTP ready");
+      return true;
     } catch (e: any) {
-      console.error("[MAIL] SMTP verify failed:", {
-        host: candidate.host,
-        port: candidate.port,
-        message: e?.message || String(e),
-        code: e?.code,
-        command: e?.command,
-        response: e?.response,
-      });
+      logger.error({ port: candidate.port, code: e?.code, command: e?.command }, "[MAIL] SMTP verify failed");
     }
   }
+  return false;
 }
-
-bootstrapVerify().catch(() => null);
 
 export async function sendMail(opts: {
   to: MailTo;
@@ -107,6 +100,8 @@ export async function sendMail(opts: {
   from?: string;
   replyTo?: string;
   text?: string;
+  /** e.g. List-Unsubscribe (T-044). */
+  headers?: Record<string, string>;
 }) {
   if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
     throw new Error("SMTP not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASS.");
@@ -128,33 +123,27 @@ export async function sendMail(opts: {
         subject: opts.subject,
         html: opts.html,
         text: opts.text,
+        headers: opts.headers,
       });
 
-      console.log("[MAIL] sent:", {
-        host: candidate.host,
-        port: candidate.port,
-        to,
-        replyTo: opts.replyTo,
-        messageId: info.messageId,
-        response: info.response,
-        accepted: info.accepted,
-        rejected: info.rejected,
-      });
+      logger.info(
+        {
+          port: candidate.port,
+          messageId: info.messageId,
+          accepted: Array.isArray(info.accepted) ? info.accepted.length : 0,
+          rejected: Array.isArray(info.rejected) ? info.rejected.length : 0,
+        },
+        "[MAIL] sent"
+      );
 
       return info;
     } catch (e: any) {
       lastError = e;
 
-      console.error("[MAIL] send attempt failed:", {
-        host: candidate.host,
-        port: candidate.port,
-        to,
-        replyTo: opts.replyTo,
-        message: e?.message || String(e),
-        code: e?.code,
-        command: e?.command,
-        response: e?.response,
-      });
+      logger.warn(
+        { port: candidate.port, code: e?.code, command: e?.command, responseCode: e?.responseCode },
+        "[MAIL] send attempt failed"
+      );
     } finally {
       try {
         transport.close();

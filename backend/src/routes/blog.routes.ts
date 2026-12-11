@@ -3,6 +3,7 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
 import { verifyToken } from "../middlewares/verifyToken";
+import { requireAuth } from "../middlewares/requireAuth";
 import { requireRole } from "../middlewares/requireRole";
 import { Role } from "@prisma/client";
 import { optionalVerifyToken } from "../middlewares/optionalVerifyToken";
@@ -13,6 +14,8 @@ import {
   createBlog,
   updateBlog,
   deleteBlog,
+  trashBlog,
+  restoreBlog,
   listComments,
   addComment,
   listLatestBlogs,
@@ -160,7 +163,7 @@ router.post(
 
 // Comments on a blog
 router.get("/:id/comments", listComments);
-router.post("/:id/comments", verifyToken, commentLimiter, addComment);
+router.post("/:id/comments", verifyToken, requireAuth, commentLimiter, addComment);
 
 // Duplicate
 router.post(
@@ -259,7 +262,11 @@ router.put(
   updateBlog
 );
 
-// Delete blog (soft delete in controller, admin+)
+// Trash and Restore (D-35, admin+)
+router.post("/:id/trash", verifyToken, requireRole([Role.ADMIN, Role.SUPER_ADMIN]), trashBlog);
+router.post("/:id/restore", verifyToken, requireRole([Role.ADMIN, Role.SUPER_ADMIN]), restoreBlog);
+
+// Delete blog: to Trash; ?hard=1 permanently from Trash (admin+)
 router.delete(
   "/:id",
   verifyToken,

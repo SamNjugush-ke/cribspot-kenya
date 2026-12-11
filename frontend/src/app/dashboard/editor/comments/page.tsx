@@ -1,4 +1,5 @@
 'use client';
+import { dateTimeLabel } from '@/lib/format';
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -6,6 +7,8 @@ import { apiGet, apiDelete, API_BASE } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { confirmAction } from "@/lib/feedback";
+import { DataTable, EmptyState, KeyValue, PageHeader, SidePanel, StatusPill, type Column } from '@/components/dashboard/blocks';
 
 type Role = 'RENTER' | 'LISTER' | 'EDITOR' | 'ADMIN' | 'SUPER_ADMIN';
 
@@ -53,16 +56,15 @@ async function apiPatch<T>(path: string, body: any): Promise<{ ok: boolean; json
   return { ok: res.ok, json };
 }
 
-function statusLabel(c: CommentItem) {
-  const hidden = !!c.hiddenAt;
-  const approved = !!c.isApproved;
-  if (hidden) return { text: 'Hidden', className: 'bg-gray-100 text-gray-800 border-gray-200' };
-  if (approved) return { text: 'Approved', className: 'bg-green-50 text-green-800 border-green-200' };
-  return { text: 'Pending', className: 'bg-yellow-50 text-yellow-800 border-yellow-200' };
+function statusLabel(c: CommentItem): { text: string; tone: 'grey' | 'green' | 'amber' } {
+  if (c.hiddenAt) return { text: 'Hidden', tone: 'grey' };
+  if (c.isApproved) return { text: 'Approved', tone: 'green' };
+  return { text: 'Pending', tone: 'amber' };
 }
 
 export default function EditorCommentsPage() {
   const [me, setMe] = useState<Me | null>(null);
+  const [meLoading, setMeLoading] = useState(true);
 
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<CommentItem[]>([]);
@@ -75,7 +77,7 @@ export default function EditorCommentsPage() {
   const [q, setQ] = useState('');
   const [blogId, setBlogId] = useState('');
 
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const isAdmin = useMemo(() => {
@@ -90,8 +92,11 @@ export default function EditorCommentsPage() {
 
   const loadMe = async () => {
     const res = await apiGet<Me | null>('/api/auth/me');
-    if (res.ok && res.json) {
-      setMe({ ...res.json, role: normalizeRole((res.json as any).role) as Role });
+    setMeLoading(false);
+    // U-29: GET /auth/me answers { user: {...} }; the role was read from the wrong level, so editors were refused.
+    const u = res.ok && res.json ? ((res.json as any).user ?? res.json) : null;
+    if (u) {
+      setMe({ ...u, role: normalizeRole(u.role) as Role });
     } else {
       setMe(null);
     }
@@ -199,7 +204,7 @@ export default function EditorCommentsPage() {
 
   const actDelete = async (id: string) => {
     if (!isAdmin) return;
-    if (!confirm('Delete this comment permanently?')) return;
+    if (!await confirmAction({ title: 'Delete this comment permanently?', description: 'This cannot be undone.', confirmLabel: 'Delete', destructive: true })) return;
     try {
       await deleteOne(id);
       toast.success('Deleted');
@@ -220,222 +225,202 @@ export default function EditorCommentsPage() {
     }
   };
 
+  if (meLoading) return <div className="p-6 text-sm text-[#5F6673]" aria-busy="true">Loading…</div>;
   if (!canModerate) {
     return (
-      <div className="p-6">
-        <h1 className="text-2xl font-semibold mb-2">Comments</h1>
-        <div className="rounded-lg border bg-red-50 p-4 text-sm text-red-700">
-          You do not have permission to moderate comments.
-        </div>
+      <div className="space-y-5">
+        <PageHeader title="Comments" />
+        <p className="rounded-xl bg-[#FDECEC] p-4 text-sm text-[#B3261E]">You do not have permission to moderate comments.</p>
       </div>
     );
   }
 
-  return (
-    <div className="p-4 sm:p-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-5">
-        <div>
-          <h1 className="text-2xl font-semibold">Comments</h1>
-          <p className="text-sm text-gray-600">
-            Moderate pending comments, approve them for public display, or hide/remove problematic ones.
-          </p>
-        </div>
+  const blogOf = (c: CommentItem) => c.blog || { id: c.blogId || '', title: '(Unknown blog)' };
+  const userOf = (c: CommentItem) => c.user || { id: c.userId || '', name: '(Unknown user)', email: null };
+  const open = items.find((x) => x.id === openId) || null;
 
-        <div className="flex flex-wrap gap-2">
+  const rowActions = (c: CommentItem) => (
+    <>
+      {!c.isApproved && !c.hiddenAt && (
+        <Button size="sm" onClick={() => void actApprove(c.id)}>
+          Approve
+        </Button>
+      )}
+      {!c.hiddenAt ? (
+        <Button size="sm" variant="outline" onClick={() => void actHide(c.id)}>
+          Hide
+        </Button>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => void actUnhide(c.id)}>
+          Unhide
+        </Button>
+      )}
+    </>
+  );
+
+  const cols: Column<CommentItem>[] = [
+    {
+      key: 'sel',
+      header: 'Select',
+      srOnlyHeader: true,
+      cell: (c) => (
+        <input type="checkbox" checked={selectedIds.includes(c.id)} onChange={() => toggleSelect(c.id)} className="h-4 w-4 accent-[#004AAD]" aria-label={`Select the comment by ${userOf(c).name}`} />
+      ),
+    },
+    {
+      key: 'comment',
+      header: 'Comment',
+      cell: (c) => (
+        <span className="block min-w-[220px] max-w-[420px] whitespace-normal">
+          <span className="line-clamp-2 text-sm">{c.content}</span>
+          <span className="block truncate text-xs text-[#5F6673]">
+            {userOf(c).name}
+            {userOf(c).email ? ` · ${userOf(c).email}` : ''}
+          </span>
+        </span>
+      ),
+    },
+    { key: 'post', header: 'Post', cell: (c) => <span className="block max-w-[220px] truncate">{blogOf(c).title}</span> },
+    { key: 'status', header: 'Status', cell: (c) => <StatusPill tone={statusLabel(c).tone}>{statusLabel(c).text}</StatusPill> },
+    { key: 'date', header: 'Date', cell: (c) => <span className="whitespace-nowrap">{dateTimeLabel(c.createdAt)}</span> },
+    {
+      key: 'act',
+      header: 'Actions',
+      srOnlyHeader: true,
+      className: 'text-right',
+      cell: (c) => (
+        <span className="flex items-center justify-end gap-2">
+          {rowActions(c)}
+          <Button size="sm" variant="outline" onClick={() => setOpenId(c.id)} aria-label={`View the comment by ${userOf(c).name}`}>
+            View
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Comments"
+        description="Moderate pending comments, approve them for public display, or hide or remove problematic ones."
+        actions={
           <Button variant="outline" onClick={() => void load()} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
-        </div>
-      </div>
+        }
+      />
 
-      {/* Filters */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
-        <div>
-          <div className="text-xs font-semibold text-gray-600 mb-1">Status</div>
-          <select
-            className="w-full rounded-md border px-3 py-2 text-sm"
-            value={status}
-            onChange={(e) => setStatus(e.target.value as any)}
-          >
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="hidden">Hidden</option>
-            <option value="all">All</option>
-          </select>
-        </div>
+      <div className={open ? 'grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]' : ''}>
+        <div className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[#E8EBF0] bg-white px-4 py-3 text-sm" aria-label="Bulk actions" role="group">
+            <span className="text-[#5F6673]">
+              Selected <strong className="text-[#1E1E1E]">{selectedIds.length}</strong> of {items.length} on this page
+            </span>
+            <span className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={selectAllOnPage} disabled={items.length === 0}>
+                Select page
+              </Button>
+              <Button variant="outline" size="sm" onClick={clearSelection} disabled={selectedIds.length === 0}>
+                Clear
+              </Button>
+              <Button size="sm" onClick={() => void bulkUpdate({ isApproved: true, hidden: false })} disabled={selectedIds.length === 0}>
+                Bulk approve
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => void bulkUpdate({ hidden: true })} disabled={selectedIds.length === 0}>
+                Bulk hide
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => void bulkUpdate({ hidden: false })} disabled={selectedIds.length === 0}>
+                Bulk unhide
+              </Button>
+            </span>
+          </div>
 
-        <div>
-          <div className="text-xs font-semibold text-gray-600 mb-1">Search</div>
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Comment, user, blog title…" />
-        </div>
-
-        <div>
-          <div className="text-xs font-semibold text-gray-600 mb-1">Blog ID (optional)</div>
-          <Input value={blogId} onChange={(e) => setBlogId(e.target.value)} placeholder="cmg0wuyvg000..." />
-        </div>
-
-        <div>
-          <div className="text-xs font-semibold text-gray-600 mb-1">Per page</div>
-          <select
-            className="w-full rounded-md border px-3 py-2 text-sm"
-            value={perPage}
-            onChange={(e) => setPerPage(parseInt(e.target.value, 10))}
-          >
-            <option value={10}>10</option>
-            <option value={20}>20</option>
-            <option value={50}>50</option>
-            <option value={100}>100</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Bulk actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-        <div className="text-sm text-gray-600">
-          Total: <span className="font-semibold text-gray-900">{total}</span> • Page {page} of {totalPages}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={selectAllOnPage} disabled={items.length === 0}>
-            Select page
-          </Button>
-          <Button variant="outline" size="sm" onClick={clearSelection} disabled={selectedIds.length === 0}>
-            Clear
-          </Button>
-          <Button size="sm" onClick={() => void bulkUpdate({ isApproved: true, hidden: false })} disabled={selectedIds.length === 0}>
-            Bulk approve
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void bulkUpdate({ hidden: true })} disabled={selectedIds.length === 0}>
-            Bulk hide
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void bulkUpdate({ hidden: false })} disabled={selectedIds.length === 0}>
-            Bulk unhide
-          </Button>
-        </div>
-      </div>
-
-      {/* Table */}
-      <div className="rounded-xl border bg-white overflow-hidden">
-        <div className="grid grid-cols-12 gap-2 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700">
-          <div className="col-span-1">Sel</div>
-          <div className="col-span-3">Blog</div>
-          <div className="col-span-2">User</div>
-          <div className="col-span-1">Status</div>
-          <div className="col-span-2">Date</div>
-          <div className="col-span-3 text-right">Actions</div>
-        </div>
-
-        {loading ? (
-          <div className="p-4 text-sm text-gray-600">Loading…</div>
-        ) : items.length === 0 ? (
-          <div className="p-4 text-sm text-gray-600">No comments found for your filters.</div>
-        ) : (
-          items.map((c) => {
-            const s = statusLabel(c);
-            const expandedRow = !!expanded[c.id];
-            const blog = c.blog || { id: c.blogId || '', title: '(Unknown blog)' };
-            const user = c.user || { id: c.userId || '', name: '(Unknown user)' };
-
-            return (
-              <div key={c.id} className="border-t">
-                <div className="grid grid-cols-12 gap-2 px-3 py-3 items-center">
-                  <div className="col-span-1">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(c.id)}
-                      onChange={() => toggleSelect(c.id)}
-                      className="h-4 w-4"
-                    />
-                  </div>
-
-                  <div className="col-span-3">
-                    <div className="text-sm font-medium truncate">{blog.title}</div>
-                    <div className="text-xs text-gray-500 truncate">{blog.id}</div>
-                  </div>
-
-                  <div className="col-span-2">
-                    <div className="text-sm truncate">{user.name}</div>
-                    {user.email ? <div className="text-xs text-gray-500 truncate">{user.email}</div> : null}
-                  </div>
-
-                  <div className="col-span-1">
-                    <span className={`inline-flex rounded-full border px-2 py-1 text-xs ${s.className}`}>{s.text}</span>
-                  </div>
-
-                  <div className="col-span-2">
-                    <div className="text-sm">{new Date(c.createdAt).toLocaleString()}</div>
-                  </div>
-
-                  <div className="col-span-3 flex justify-end gap-2 flex-wrap">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setExpanded((p) => ({ ...p, [c.id]: !expandedRow }))}
-                    >
-                      {expandedRow ? 'Hide text' : 'View text'}
-                    </Button>
-
-                    <Link href={`/blog/${blog.id}`} target="_blank" className="inline-flex">
-                      <Button size="sm" variant="outline">View blog</Button>
-                    </Link>
-
-                    <Link href={`/dashboard/editor/blog-editor?id=${blog.id}`} className="inline-flex">
-                      <Button size="sm" variant="outline">Open editor</Button>
-                    </Link>
-
-                    {!c.isApproved && !c.hiddenAt && (
-                      <Button size="sm" onClick={() => void actApprove(c.id)}>Approve</Button>
-                    )}
-
-                    {!c.hiddenAt ? (
-                      <Button size="sm" variant="outline" onClick={() => void actHide(c.id)}>
-                        Hide
-                      </Button>
-                    ) : (
-                      <Button size="sm" variant="outline" onClick={() => void actUnhide(c.id)}>
-                        Unhide
-                      </Button>
-                    )}
-
-                    {isAdmin && (
-                      <Button size="sm" variant="destructive" onClick={() => void actDelete(c.id)}>
-                        Delete
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {expandedRow && (
-                  <div className="px-3 pb-4">
-                    <div className="rounded-lg border bg-gray-50 p-3 text-sm text-gray-800 whitespace-pre-wrap">
-                      {c.content}
-                    </div>
-                  </div>
-                )}
+          <DataTable
+            caption="Comments"
+            rows={items}
+            columns={cols}
+            rowKey={(c) => c.id}
+            loading={loading}
+            pageSize={Math.max(perPage, 100)}
+            filterLabel="Comment status"
+            filters={[
+              { value: 'pending', label: 'Pending' },
+              { value: 'approved', label: 'Approved' },
+              { value: 'hidden', label: 'Hidden' },
+              { value: 'all', label: 'All' },
+            ]}
+            filter={status}
+            onFilter={(v) => setStatus(v as 'pending' | 'approved' | 'hidden' | 'all')}
+            toolbarStart={
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+                  <span className="sr-only">Search comments</span>
+                  <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Comment, user or post title" className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+                </label>
+                <label htmlFor="cm-blog" className="sr-only">
+                  Post id (optional)
+                </label>
+                <Input id="cm-blog" value={blogId} onChange={(e) => setBlogId(e.target.value)} placeholder="Post id (optional)" className="h-9 w-44" />
               </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Pagination */}
-      <div className="flex items-center justify-between mt-4">
-        <div className="text-sm text-gray-600">
-          Selected: <span className="font-semibold text-gray-900">{selectedIds.length}</span>
+            }
+            empty={<EmptyState title="No comments found for your filters" />}
+            footer={
+              <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                <span>
+                  Total {total} · page {page} of {totalPages}
+                </span>
+                <span className="flex items-center gap-2">
+                  <label htmlFor="cm-per" className="text-xs">
+                    Per page
+                  </label>
+                  <select id="cm-per" className="h-9 rounded-lg border border-input bg-white px-2 text-sm" value={perPage} onChange={(e) => setPerPage(parseInt(e.target.value, 10))}>
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                  <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
+                    Previous
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>
+                    Next
+                  </Button>
+                </span>
+              </div>
+            }
+          />
         </div>
 
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
-            Prev
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page >= totalPages}
-          >
-            Next
-          </Button>
-        </div>
+        {open ? (
+          <SidePanel title="Comment" onClose={() => setOpenId(null)}>
+            <KeyValue
+              rows={[
+                ['By', `${userOf(open).name}${userOf(open).email ? ` (${userOf(open).email})` : ''}`],
+                ['Post', blogOf(open).title],
+                ['Date', dateTimeLabel(open.createdAt)],
+                ['Status', statusLabel(open).text],
+              ]}
+            />
+            <p className="whitespace-pre-wrap rounded-xl bg-[#F6F8FB] p-3 text-sm">{open.content}</p>
+            <div className="flex flex-wrap gap-2">{rowActions(open)}</div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" asChild>
+                <Link href={`/blog/${blogOf(open).id}`} target="_blank">
+                  View blog
+                </Link>
+              </Button>
+              <Button size="sm" variant="outline" asChild>
+                <Link href={`/dashboard/editor/blog-editor?id=${blogOf(open).id}`}>Open editor</Link>
+              </Button>
+              {isAdmin && (
+                <Button size="sm" variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" onClick={() => void actDelete(open.id)}>
+                  Delete
+                </Button>
+              )}
+            </div>
+          </SidePanel>
+        ) : null}
       </div>
     </div>
   );

@@ -53,3 +53,6 @@ prisma/dev.db-journal
 # Uploads (if storing locally)
 # =========================
 uploads/
+
+# W7j (A-68): demo photo cache (Unsplash downloads); never committed
+scripts/demo/.cache/

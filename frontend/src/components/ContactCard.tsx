@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -11,79 +13,83 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { MessageSquareText, PhoneCall, Share2 } from "lucide-react";
-import { API_BASE } from "@/lib/api";
+import { Eye, Mail, Share2 } from "lucide-react";
+import { PhoneReveal } from "@/components/contact/PhoneReveal";
+import { apiPost } from "@/lib/api";
+import { revealListerContact, type ContactChannel } from "@/lib/api/client";
+import { notify } from "@/lib/feedback";
 
 
 type Props = {
-  lister?: { id: string; name: string; phone?: string | null };
+  lister?: { id: string; name: string };
   propertyId: string;
 };
 
-function normalizePhone(p?: string | null) {
-  if (!p) return "";
-  const d = p.replace(/\D+/g, "");
-  if (d.startsWith("254")) return d;
-  if (d.startsWith("0")) return "254" + d.slice(1);
-  return d;
-}
-function waHref(phone: string) {
-  const d = normalizePhone(phone);
-  return d ? `https://wa.me/${d}` : "#";
-}
-function telHref(phone: string) {
-  const d = normalizePhone(phone);
-  return d ? (d.startsWith("254") ? `tel:+${d}` : `tel:${d}`) : "#";
-}
+const REVEAL_ERRORS: Record<string, string> = {
+  RATE_LIMITED: "You have viewed many contacts recently. Please try again later.",
+  CONTACT_NOT_AVAILABLE: "The lister has not shared this detail.",
+  LISTING_NOT_FOUND: "This listing is no longer available.",
+};
 
 export default function ContactCard({ lister, propertyId }: Props) {
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
+  const [guestName, setGuestName] = useState("");
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sentNote, setSentNote] = useState<string | null>(null);
 
-  const phone = lister?.phone || "";
+  // Masked contact (T-033, §16.8): each detail is fetched only when the visitor asks for it.
+  const [revealed, setRevealed] = useState<{ phone?: string; email?: string }>({});
+  const [revealing, setRevealing] = useState<ContactChannel | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
+  // U-22: a detail the lister has not shared is not offered again.
+  const [unavailable, setUnavailable] = useState<{ phone?: boolean; email?: boolean }>({});
+
+  async function reveal(channel: ContactChannel) {
+    setRevealing(channel);
+    setRevealError(null);
+    const r = await revealListerContact(propertyId, channel);
+    setRevealing(null);
+    if (r.ok) setRevealed((prev) => ({ ...prev, [channel]: r.value }));
+    else if (r.code === "CONTACT_NOT_AVAILABLE") {
+      setUnavailable((prev) => ({ ...prev, [channel]: true }));
+      setRevealError("The lister has not shared an email address. Send a message instead.");
+    } else setRevealError(REVEAL_ERRORS[r.code] ?? "We could not show this detail. Please try again.");
+  }
+
   const isAuthed =
     typeof window !== "undefined" && !!localStorage.getItem("rk_token");
 
+  // Signed in: the message goes to the lister's inbox, in the conversation linked to this
+  // listing (R-M25). Guest: it goes to the CribSpot team through the contact form.
   async function sendMessage() {
-    if (!message.trim()) {
-      setOpen(false);
+    if (!message.trim()) return;
+    setSending(true);
+    setSendError(null);
+    const res = isAuthed
+      ? await apiPost("/messages/threads", { propertyId, content: message.trim() })
+      : await apiPost("/contact", {
+          name: guestName.trim(),
+          email: guestEmail.trim(),
+          category: "general",
+          subject: `Enquiry about listing ${propertyId}`,
+          message: message.trim(),
+        });
+    setSending(false);
+    if (!res.ok) {
+      setSendError((res.json as { message?: string } | null)?.message || "Your message could not be sent. Please try again.");
       return;
     }
-    setSending(true);
-    try {
-      if (isAuthed && lister?.id) {
-        const token = localStorage.getItem("rk_token")!;
-        await fetch(`${API_BASE}/api/messages/threads`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            propertyId,
-            toUserId: lister.id,
-            content: message,
-          }),
-        });
-      } else {
-        await fetch(`${API_BASE}/api/contact`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            propertyId,
-            email: guestEmail,
-            content: message,
-          }),
-        });
-      }
-    } finally {
-      setSending(false);
-      setOpen(false);
-      setMessage("");
-      setGuestEmail("");
-    }
+    setOpen(false);
+    setMessage("");
+    setGuestEmail("");
+    setGuestName("");
+    // U-20: a visible confirmation, with the way to the reply.
+    const note = isAuthed ? "Message sent. Replies appear in Messages." : "Message sent. We will get back to you by email.";
+    setSentNote(note);
+    notify(note);
   }
 
   async function shareListing() {
@@ -98,47 +104,42 @@ export default function ContactCard({ lister, propertyId }: Props) {
         });
       } else {
         await navigator.clipboard.writeText(url);
-        alert("Link copied to clipboard.");
+        notify("Link copied to clipboard.");
       }
     } catch {}
   }
 
   return (
     <div className="rounded-xl border bg-white p-4 shadow space-y-4">
-      <h3 className="text-lg font-semibold">Contact Lister</h3>
+      <h3 className="text-lg font-semibold">Contact the lister</h3>
       {lister ? (
         <>
           <p className="text-brand-blue font-medium">{lister.name}</p>
-          {phone && (
-            <p className="text-gray-700 text-sm flex items-center gap-2">
-              <PhoneCall className="h-4 w-4 text-brand-blue" /> {phone}
-            </p>
-          )}
 
-          <div className="grid grid-cols-2 gap-2 mt-3">
-            <a
-              href={phone ? waHref(phone) : "#"}
-              target="_blank"
-              rel="noreferrer"
-              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${
-                phone
-                  ? "bg-brand-sky hover:opacity-90"
-                  : "bg-gray-300 cursor-not-allowed"
-              }`}
-            >
-              <MessageSquareText className="h-4 w-4" /> WhatsApp
-            </a>
+          <div className="space-y-2" aria-live="polite">
+            <PhoneReveal who="lister" reveal={() => revealListerContact(propertyId, "phone")} />
 
-            <a
-              href={phone ? telHref(phone) : "#"}
-              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${
-                phone
-                  ? "bg-brand-blue text-white hover:opacity-90"
-                  : "bg-gray-300 cursor-not-allowed"
-              }`}
-            >
-              <PhoneCall className="h-4 w-4" /> Call
-            </a>
+            {revealed.email ? (
+              <p className="text-gray-800 text-sm flex items-center gap-2 break-all">
+                <Mail className="h-4 w-4 text-brand-blue shrink-0" aria-hidden="true" />
+                <a className="underline hover:text-brand-blue" href={`mailto:${revealed.email}`}>{revealed.email}</a>
+              </p>
+            ) : unavailable.email ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full justify-start gap-2"
+                aria-label="Show email address of the lister"
+                disabled={revealing !== null}
+                onClick={() => reveal("email")}
+              >
+                <Eye className="h-4 w-4" aria-hidden="true" />
+                <span>Show email</span>
+                <span className="ml-auto tracking-widest text-gray-500" aria-hidden="true">•••••@•••••</span>
+              </Button>
+            )}
+
+            {revealError && <p className="text-sm text-red-700">{revealError}</p>}
           </div>
 
           <Button
@@ -146,14 +147,14 @@ export default function ContactCard({ lister, propertyId }: Props) {
             className="w-full mt-3 flex items-center gap-2"
             onClick={shareListing}
           >
-            <Share2 className="h-4 w-4" /> Share Listing
+            <Share2 className="h-4 w-4" aria-hidden /> Share listing
           </Button>
 
           <Button
             className="w-full bg-brand-blue text-white hover:bg-brand-blue/90"
             onClick={() => setOpen(true)}
           >
-            Send Message
+            Send a message
           </Button>
         </>
       ) : (
@@ -170,6 +171,17 @@ export default function ContactCard({ lister, propertyId }: Props) {
         </>
       )}
 
+      {sentNote && (
+        <p className="rounded-lg bg-green-50 p-2 text-sm text-green-900" role="status">
+          {sentNote}{" "}
+          {isAuthed ? (
+            <Link href="/dashboard/messages" className="font-medium underline">
+              Open Messages
+            </Link>
+          ) : null}
+        </p>
+      )}
+
       {/* Dialog */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
@@ -183,22 +195,37 @@ export default function ContactCard({ lister, propertyId }: Props) {
           </DialogHeader>
           <div className="space-y-2">
             {!isAuthed && (
-              <Input
-                placeholder="Your email (required if guest)"
-                value={guestEmail}
-                onChange={(e) => setGuestEmail(e.target.value)}
-              />
+              <>
+                <div>
+                  <Label htmlFor="cc-name">Your name *</Label>
+                  <Input id="cc-name" required autoComplete="name" value={guestName} onChange={(e) => setGuestName(e.target.value)} />
+                </div>
+                <div>
+                  <Label htmlFor="cc-email">Your email address *</Label>
+                  <Input id="cc-email" type="email" required autoComplete="email" value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} />
+                </div>
+              </>
             )}
-            <textarea
-              rows={5}
-              className="w-full rounded border px-3 py-2 text-sm"
-              placeholder="Hi, I'm interested in this property…"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-            />
+            <div>
+              <Label htmlFor="cc-message">Message *</Label>
+              <textarea
+                id="cc-message"
+                required
+                rows={5}
+                className="w-full rounded border px-3 py-2 text-sm"
+                placeholder="Hi, I'm interested in this property…"
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </div>
+            {!sending && (!message.trim() || (!isAuthed && (!guestEmail.trim() || !guestName.trim()))) ? (
+              <p className="text-xs text-gray-600">{isAuthed ? "Write a message to send." : "Enter your name, email address and a message to send."}</p>
+            ) : null}
           </div>
+          {sendError && <p className="text-sm text-red-700" role="alert">{sendError}</p>}
           <DialogFooter>
             <Button
+              type="button"
               variant="outline"
               onClick={() => setOpen(false)}
               disabled={sending}
@@ -207,7 +234,7 @@ export default function ContactCard({ lister, propertyId }: Props) {
             </Button>
             <Button
               onClick={sendMessage}
-              disabled={sending || !message.trim() || (!isAuthed && !guestEmail.trim())}
+              disabled={sending || !message.trim() || (!isAuthed && (!guestEmail.trim() || !guestName.trim()))}
             >
               {sending ? "Sending…" : "Send"}
             </Button>

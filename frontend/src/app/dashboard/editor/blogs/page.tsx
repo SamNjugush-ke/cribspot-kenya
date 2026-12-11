@@ -1,4 +1,5 @@
 'use client';
+import { dayLabel } from '@/lib/format';
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -7,23 +8,10 @@ import { apiDelete, apiGet, apiPost, apiPut, API_BASE } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
-import {
-  Eye,
-  FileEdit,
-  Copy,
-  Trash2,
-  RotateCcw,
-  ToggleLeft,
-  ToggleRight,
-  RefreshCw,
-  Filter,
-  X,
-  ShieldAlert,
-  Shapes,
-  Search,
-  ChevronLeft,
-  ChevronRight,
-} from 'lucide-react';
+import { RefreshCw, X, ShieldAlert, Shapes, Search, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { DataTable, EmptyState, PageHeader, StatusPill, type Column } from '@/components/dashboard/blocks';
+import { RowMenu, type RowAction } from '@/components/host/ListingTabs';
+import { confirmAction } from "@/lib/feedback";
 
 type Role = 'RENTER' | 'LISTER' | 'EDITOR' | 'ADMIN' | 'SUPER_ADMIN' | 'AGENT';
 
@@ -62,7 +50,7 @@ type SelectItem = { id: string; name: string };
 function fmtDate(d?: string | null) {
   if (!d) return '—';
   try {
-    return new Date(d).toLocaleDateString();
+    return dayLabel(d);
   } catch {
     return '—';
   }
@@ -255,7 +243,7 @@ export default function BlogListPage() {
   const onTrash = async (b: BlogListItem) => {
     if (!canModerateTrash) return;
 
-    const ok = window.confirm('Move this post to Trash?');
+    const ok = await confirmAction({ title: 'Move this post to Trash?', description: 'It will be unpublished. You can restore it from Trash.', confirmLabel: 'Move to Trash', destructive: true });
     if (!ok) return;
 
     setBusyId(b.id);
@@ -290,12 +278,12 @@ export default function BlogListPage() {
   const onHardDelete = async (b: BlogListItem) => {
     if (!canModerateTrash) return;
 
-    const ok = window.confirm('Permanently delete this post? This cannot be undone.');
+    const ok = await confirmAction({ title: 'Delete this post permanently?', description: 'This cannot be undone.', confirmLabel: 'Delete permanently', destructive: true });
     if (!ok) return;
 
     setBusyId(b.id);
     try {
-      const res = await apiDelete(`/api/blogs/${b.id}`, { params: { hard: '1' } as any } as any);
+      const res = await apiDelete(`/api/blogs/${b.id}?hard=1`);
       if (!res.ok) throw new Error('Delete failed');
       toast.success('Deleted permanently');
       await load();
@@ -308,413 +296,209 @@ export default function BlogListPage() {
 
   const filtersActive = !!(q || categoryId || (status && status !== 'all') || (seo && seo !== 'all'));
 
-  return (
-    <div className="p-4 sm:p-6">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between mb-5">
-        <div>
-          <h1 className="text-2xl font-semibold">Blog Posts</h1>
-          <p className="text-sm text-gray-600">
-            Power table for Property Advice (drafts, publish toggle, categories, SEO, trash).
-          </p>
-        </div>
-
-        <div className="flex gap-2">
-          <Button
-            onClick={() => router.push('/dashboard/editor/blog-editor')}
-            className="bg-[#004AAD] text-white hover:opacity-95"
-          >
-            + New post
-          </Button>
-          <Button variant="outline" onClick={load}>
-            <RefreshCw className="h-4 w-4 mr-2" />
-            Refresh
-          </Button>
-        </div>
-      </div>
-
-      {err && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {err}
-        </div>
-      )}
-
-      {/* Filters */}
-      <div className="rounded-xl border bg-white p-4 mb-4">
-        <div className="flex items-center gap-2 mb-3">
-          <Filter className="h-4 w-4 text-gray-600" />
-          <div className="text-sm font-medium">Filters</div>
-
-          {filtersActive && (
-            <button
-              onClick={clearFilters}
-              className="ml-auto inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md border hover:bg-gray-50"
-              title="Clear all filters"
-            >
-              <X className="h-3.5 w-3.5" />
-              Clear
-            </button>
+  const statusOf = (b: BlogListItem) => (b.deletedAt ? 'Trash' : b.published ? 'Published' : 'Draft');
+  const cols: Column<BlogListItem>[] = [
+    {
+      key: 'post',
+      header: 'Post',
+      cell: (b) => (
+        <span className="flex min-w-[240px] items-center gap-3">
+          {b.coverImage ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={resolveUrl(b.coverImage)} alt="" className="h-11 w-16 shrink-0 rounded-lg object-cover" />
+          ) : (
+            <span className="h-11 w-16 shrink-0 rounded-lg bg-[#EEF1F5]" aria-hidden />
           )}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          <div className="lg:col-span-5">
-            <div className="relative">
-              <Search className="h-4 w-4 text-gray-400 absolute left-3 top-3" />
-              <Input
-                value={q}
-                onChange={(e) => setQuery({ q: e.target.value, page: 1 })}
-                placeholder="Search title/excerpt/content…"
-                className="pl-9"
-              />
-            </div>
-          </div>
-
-          <div className="lg:col-span-2">
-            <select
-              value={status}
-              onChange={(e) => setQuery({ status: e.target.value, page: 1 })}
-              className="h-10 w-full rounded-md border px-3 text-sm bg-white"
-            >
-              <option value="all">All</option>
-              <option value="published">Published</option>
-              <option value="draft">Drafts</option>
-              <option value="trash">Trash</option>
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
-            <select
-              value={seo}
-              onChange={(e) => setQuery({ seo: e.target.value, page: 1 })}
-              className="h-10 w-full rounded-md border px-3 text-sm bg-white"
-              title="SEO completeness based on seoTitle + seoDesc"
-            >
-              <option value="all">SEO: All</option>
-              <option value="complete">SEO: Complete</option>
-              <option value="missing">SEO: Missing</option>
-            </select>
-          </div>
-
-          {/* ✅ Category type-to-filter dropdown */}
-          <div className="lg:col-span-3 relative">
-            <button
-              type="button"
-              onClick={() => setCatOpen((v) => !v)}
-              className="h-10 w-full rounded-md border px-3 text-sm bg-white text-left flex items-center gap-2"
-              title="Filter by category"
-            >
-              <Shapes className="h-4 w-4 text-gray-500" />
-              <span className="text-xs text-gray-500">Category:</span>
-              <span className="text-sm">{categoryId ? 'Selected' : 'Any'}</span>
-            </button>
-
-            {catOpen && (
-              <div className="absolute z-30 mt-2 w-full rounded-lg border bg-white shadow p-2">
-                <Input
-                  value={catQuery}
-                  onChange={(e) => setCatQuery(e.target.value)}
-                  placeholder="Type to filter categories…"
-                />
-
-                <div className="mt-2 max-h-56 overflow-auto">
-                  <button
-                    className="w-full text-left px-2 py-2 rounded hover:bg-gray-50 text-sm"
-                    onClick={() => {
-                      setQuery({ categoryId: '', page: 1 });
-                      setCatOpen(false);
-                      setCatQuery('');
-                    }}
-                  >
-                    All categories
-                  </button>
-
-                  {catLoading ? (
-                    <div className="px-2 py-2 text-sm text-gray-500">Loading…</div>
-                  ) : (
-                    catOptions.map((c) => (
-                      <button
-                        key={c.id}
-                        className="w-full text-left px-2 py-2 rounded hover:bg-gray-50 text-sm"
-                        onClick={() => {
-                          setQuery({ categoryId: c.id, page: 1 });
-                          setCatOpen(false);
-                          setCatQuery('');
-                        }}
-                      >
-                        {c.name}
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
+          <span className="min-w-0">
+            {b.deletedAt ? (
+              <span className="block truncate font-semibold">{b.title}</span>
+            ) : (
+              <Link href={`/dashboard/editor/blog-editor?id=${b.id}`} className="block truncate font-semibold hover:text-[#004AAD] hover:underline">
+                {b.title}
+              </Link>
             )}
-          </div>
-        </div>
-
-        <div className="mt-3 text-xs text-gray-500 flex items-center gap-2">
-          {!canSeeDrafts && (
-            <>
-              <ShieldAlert className="h-3.5 w-3.5" />
-              Drafts/Trash may be hidden by role permissions.
-            </>
-          )}
-          <span className="ml-auto">{pagination.total ? `${pagination.total} posts` : ''}</span>
-        </div>
-      </div>
-
-      {/* Table */}
-      <div className="rounded-xl border bg-white overflow-hidden">
-        <div className="hidden md:grid grid-cols-12 px-4 py-3 text-xs font-semibold text-gray-600 bg-gray-50 border-b">
-          <div className="col-span-6">Post</div>
-          <div className="col-span-2">Status</div>
-          <div className="col-span-2">SEO</div>
-          <div className="col-span-2 text-right">Actions</div>
-        </div>
-
-        {loading ? (
-          <div className="p-4 text-sm text-gray-600">Loading…</div>
-        ) : items.length === 0 ? (
-          <div className="p-4 text-sm text-gray-600">No posts found.</div>
+            <span className="block truncate text-xs text-[#5F6673]">
+              {b.authorUser?.name ? `By ${b.authorUser.name}` : '—'} · {b.slug || '—'}
+            </span>
+          </span>
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (b) => <StatusPill tone={b.deletedAt ? 'grey' : b.published ? 'green' : 'amber'}>{statusOf(b)}</StatusPill>,
+    },
+    {
+      key: 'seo',
+      header: 'Search appearance',
+      cell: (b) =>
+        hasSeo(b) ? (
+          <StatusPill tone="blue">Complete</StatusPill>
         ) : (
-          <div className="divide-y">
-            {items.map((b) => {
-              const busy = busyId === b.id;
-              const trashed = !!b.deletedAt;
-              const seoOk = hasSeo(b);
+          <span title="Add a search title (5+ characters) and description (30+ characters)">
+            <StatusPill tone="red">Missing</StatusPill>
+          </span>
+        ),
+    },
+    { key: 'date', header: 'Published', cell: (b) => <span className="whitespace-nowrap">{b.published ? fmtDate(b.publishedAt) : '—'}</span> },
+    {
+      key: 'act',
+      header: 'Actions',
+      srOnlyHeader: true,
+      className: 'text-right',
+      cell: (b) => {
+        const busy = busyId === b.id;
+        const trashed = !!b.deletedAt;
+        const acts: (RowAction | 'separator')[] = [{ label: 'Preview', href: `/dashboard/editor/preview/${b.id}` }];
+        if (!trashed) {
+          if (canPublish) acts.push({ label: b.published ? 'Unpublish (move to draft)' : 'Publish', onSelect: () => onTogglePublish(b), disabled: busy });
+          acts.push({ label: 'Duplicate (creates a draft copy)', onSelect: () => onDuplicate(b.id), disabled: busy });
+          if (canModerateTrash) acts.push('separator', { label: 'Move to Trash', onSelect: () => onTrash(b), destructive: true, disabled: busy });
+        } else if (canModerateTrash) {
+          acts.push({ label: 'Restore', onSelect: () => onRestore(b), disabled: busy }, 'separator', { label: 'Delete permanently', onSelect: () => onHardDelete(b), destructive: true, disabled: busy });
+        }
+        return (
+          <span className="flex items-center justify-end gap-2">
+            {busy ? <RefreshCw className="h-4 w-4 animate-spin text-[#5F6673]" aria-label="Working" /> : null}
+            {!trashed ? (
+              <Button size="sm" variant="outline" asChild>
+                <Link href={`/dashboard/editor/blog-editor?id=${b.id}`} aria-label={`Edit ${b.title}`}>
+                  Edit
+                </Link>
+              </Button>
+            ) : null}
+            <RowMenu label={`More actions for ${b.title}`} actions={acts} />
+          </span>
+        );
+      },
+    },
+  ];
 
-              const statusLabel = trashed ? 'Trash' : b.published ? 'Published' : 'Draft';
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Posts"
+        description="Property advice articles: drafts, publishing, categories, search appearance and Trash."
+        actions={
+          <>
+            <Button variant="outline" onClick={load}>
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden />
+              Refresh
+            </Button>
+            <Button onClick={() => router.push('/dashboard/editor/blog-editor')}>
+              <Plus className="mr-2 h-4 w-4" aria-hidden />
+              New post
+            </Button>
+          </>
+        }
+      />
 
-              const statusPill =
-                trashed
-                  ? 'bg-gray-50 text-gray-700 border-gray-200'
-                  : b.published
-                  ? 'bg-green-50 text-green-700 border-green-200'
-                  : 'bg-amber-50 text-amber-700 border-amber-200';
+      {err && <p className="rounded-xl bg-[#FDECEC] px-4 py-3 text-sm text-[#B3261E]">{err}</p>}
+      {!canSeeDrafts && me ? (
+        <p className="flex items-center gap-2 text-xs text-[#5F6673]">
+          <ShieldAlert className="h-3.5 w-3.5" aria-hidden />
+          Drafts and Trash may be hidden by your permissions.
+        </p>
+      ) : null}
 
-              return (
-                <div key={b.id} className="px-4 py-4 md:py-3">
-                  {/* Desktop */}
-                  <div className="hidden md:grid grid-cols-12 items-center gap-3">
-                    <div className="col-span-6 flex items-center gap-3 min-w-0">
-                      {b.coverImage ? (
-                        <img
-                          src={resolveUrl(b.coverImage)}
-                          alt=""
-                          className="h-10 w-14 rounded-md object-cover border"
-                        />
-                      ) : (
-                        <div className="h-10 w-14 rounded-md border bg-gray-50" />
-                      )}
-
-                      <div className="min-w-0">
-                        <div className="font-medium text-gray-900 line-clamp-1">{b.title}</div>
-                        <div className="text-xs text-gray-500 line-clamp-1">
-                          {b.authorUser?.name ? `By ${b.authorUser.name}` : '—'} •{' '}
-                          {b.slug ? b.slug : '—'} • {b.published ? fmtDate(b.publishedAt) : '—'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="col-span-2">
-                      <span
-                        className={`inline-flex items-center gap-2 px-2 py-1 rounded-full text-xs font-medium border ${statusPill}`}
-                      >
-                        {statusLabel}
-                        {!trashed && canPublish && (
-                          <button
-                            disabled={busy}
-                            onClick={() => onTogglePublish(b)}
-                            className="ml-1 inline-flex items-center"
-                            title={b.published ? 'Unpublish (move to draft)' : 'Publish'}
-                          >
-                            {b.published ? (
-                              <ToggleRight className="h-4 w-4" />
-                            ) : (
-                              <ToggleLeft className="h-4 w-4" />
-                            )}
-                          </button>
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="col-span-2">
-                      <span
-                        className={[
-                          'inline-flex items-center px-2 py-1 rounded-full text-xs font-medium border',
-                          seoOk
-                            ? 'bg-blue-50 text-blue-700 border-blue-200'
-                            : 'bg-red-50 text-red-700 border-red-200',
-                        ].join(' ')}
-                        title={seoOk ? 'SEO title + description set' : 'Missing SEO title/description'}
-                      >
-                        {seoOk ? 'SEO OK' : 'SEO Missing'}
-                      </span>
-                    </div>
-
-                    <div className="col-span-2 flex justify-end gap-2">
-                      <Link
-                        href={`/dashboard/editor/preview/${b.id}`}
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50"
-                        title="Preview"
-                      >
-                        <Eye className="h-4 w-4" />
-                      </Link>
-
-                      {!trashed && (
-                        <Link
-                          href={`/dashboard/editor/blog-editor?id=${b.id}`}
-                          className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50"
-                          title="Edit"
-                        >
-                          <FileEdit className="h-4 w-4" />
-                        </Link>
-                      )}
-
-                      {!trashed && (
+      <DataTable
+        caption="Posts"
+        rows={items}
+        columns={cols}
+        rowKey={(b) => b.id}
+        loading={loading}
+        filterLabel="Post status"
+        filters={[
+          { value: 'all', label: 'All' },
+          { value: 'published', label: 'Published' },
+          { value: 'draft', label: 'Drafts' },
+          { value: 'trash', label: 'Trash' },
+        ]}
+        filter={status}
+        onFilter={(v) => setQuery({ status: v === 'all' ? '' : v, page: 1 })}
+        toolbarStart={
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+              <Search className="h-4 w-4 text-[#5F6673]" aria-hidden />
+              <span className="sr-only">Search posts</span>
+              <Input value={q} onChange={(e) => setQuery({ q: e.target.value, page: 1 })} placeholder="Search title, excerpt or content" className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            </label>
+            <select aria-label="Filter by search appearance" value={seo} onChange={(e) => setQuery({ seo: e.target.value, page: 1 })} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+              <option value="all">Search appearance: all</option>
+              <option value="complete">Complete</option>
+              <option value="missing">Missing</option>
+            </select>
+            <div className="relative">
+              <button type="button" onClick={() => setCatOpen((v) => !v)} aria-expanded={catOpen} className="dash-focus flex h-9 items-center gap-2 rounded-lg border border-input bg-white px-3 text-sm">
+                <Shapes className="h-4 w-4 text-[#5F6673]" aria-hidden />
+                Category: {categoryId ? 'selected' : 'any'}
+              </button>
+              {catOpen && (
+                <div className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-[#E8EBF0] bg-white p-2 shadow-lg">
+                  <label htmlFor="cat-filter" className="sr-only">
+                    Type to filter categories
+                  </label>
+                  <Input id="cat-filter" value={catQuery} onChange={(e) => setCatQuery(e.target.value)} placeholder="Type to filter categories…" />
+                  <div className="mt-2 max-h-56 overflow-auto">
+                    <button
+                      type="button"
+                      className="w-full rounded px-2 py-2 text-left text-sm hover:bg-[#F6F8FB]"
+                      onClick={() => {
+                        setQuery({ categoryId: '', page: 1 });
+                        setCatOpen(false);
+                        setCatQuery('');
+                      }}
+                    >
+                      All categories
+                    </button>
+                    {catLoading ? (
+                      <div className="px-2 py-2 text-sm text-[#5F6673]">Loading…</div>
+                    ) : (
+                      catOptions.map((c) => (
                         <button
-                          disabled={busy}
-                          onClick={() => onDuplicate(b.id)}
-                          className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50 disabled:opacity-50"
-                          title="Duplicate (creates draft copy)"
+                          type="button"
+                          key={c.id}
+                          className="w-full rounded px-2 py-2 text-left text-sm hover:bg-[#F6F8FB]"
+                          onClick={() => {
+                            setQuery({ categoryId: c.id, page: 1 });
+                            setCatOpen(false);
+                            setCatQuery('');
+                          }}
                         >
-                          <Copy className="h-4 w-4" />
+                          {c.name}
                         </button>
-                      )}
-
-                      {!trashed ? (
-                        <button
-                          disabled={busy || !canModerateTrash}
-                          onClick={() => onTrash(b)}
-                          className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-red-50 disabled:opacity-40"
-                          title={canModerateTrash ? 'Move to Trash' : 'Admin only'}
-                        >
-                          <Trash2 className="h-4 w-4 text-red-700" />
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            disabled={busy || !canModerateTrash}
-                            onClick={() => onRestore(b)}
-                            className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50 disabled:opacity-40"
-                            title={canModerateTrash ? 'Restore' : 'Admin only'}
-                          >
-                            <RotateCcw className="h-4 w-4" />
-                          </button>
-                          <button
-                            disabled={busy || !canModerateTrash}
-                            onClick={() => onHardDelete(b)}
-                            className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-red-50 disabled:opacity-40"
-                            title={canModerateTrash ? 'Delete permanently' : 'Admin only'}
-                          >
-                            <Trash2 className="h-4 w-4 text-red-700" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Mobile */}
-                  <div className="md:hidden flex flex-col gap-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        {b.coverImage ? (
-                          <img
-                            src={resolveUrl(b.coverImage)}
-                            alt=""
-                            className="h-10 w-14 rounded-md object-cover border"
-                          />
-                        ) : (
-                          <div className="h-10 w-14 rounded-md border bg-gray-50" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-gray-900 line-clamp-1">{b.title}</div>
-                          <div className="text-xs text-gray-500 line-clamp-1">
-                            {b.authorUser?.name ? `By ${b.authorUser.name}` : '—'} •{' '}
-                            {b.published ? fmtDate(b.publishedAt) : '—'}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2 shrink-0">
-                        <Link
-                          href={`/dashboard/editor/preview/${b.id}`}
-                          className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50"
-                          title="Preview"
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Link>
-
-                        {!trashed && (
-                          <Link
-                            href={`/dashboard/editor/blog-editor?id=${b.id}`}
-                            className="h-9 w-9 inline-flex items-center justify-center rounded-lg border hover:bg-gray-50"
-                            title="Edit"
-                          >
-                            <FileEdit className="h-4 w-4" />
-                          </Link>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3">
-                      <span
-                        className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium border ${statusPill}`}
-                      >
-                        {statusLabel}
-                      </span>
-
-                      {!trashed && canPublish && (
-                        <button
-                          disabled={busy}
-                          onClick={() => onTogglePublish(b)}
-                          className="inline-flex items-center gap-2 text-xs px-3 py-2 rounded-lg border hover:bg-gray-50 disabled:opacity-50"
-                          title={b.published ? 'Unpublish (move to draft)' : 'Publish'}
-                        >
-                          {b.published ? <ToggleRight className="h-4 w-4" /> : <ToggleLeft className="h-4 w-4" />}
-                          {b.published ? 'Unpublish' : 'Publish'}
-                        </button>
-                      )}
-                    </div>
-
-                    {busy && (
-                      <div className="text-xs text-gray-500 inline-flex items-center gap-2">
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                        Working…
-                      </div>
+                      ))
                     )}
                   </div>
                 </div>
-              );
-            })}
+              )}
+            </div>
+            {filtersActive && (
+              <Button variant="ghost" size="sm" onClick={clearFilters}>
+                <X className="mr-1 h-3.5 w-3.5" aria-hidden />
+                Clear filters
+              </Button>
+            )}
           </div>
-        )}
-      </div>
-
-      {/* ✅ Proper pagination using backend pagination */}
-      <div className="mt-4 flex items-center justify-between">
-        <div className="text-xs text-gray-500">
-          Page {pagination.page} of {pagination.totalPages}
-        </div>
-
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            disabled={pagination.page <= 1}
-            onClick={() => setQuery({ page: pagination.page - 1 })}
-          >
-            <ChevronLeft className="h-4 w-4 mr-2" /> Prev
-          </Button>
-
-          <Button
-            variant="outline"
-            disabled={pagination.page >= pagination.totalPages}
-            onClick={() => setQuery({ page: pagination.page + 1 })}
-          >
-            Next <ChevronRight className="h-4 w-4 ml-2" />
-          </Button>
-        </div>
-      </div>
+        }
+        empty={<EmptyState title="No posts found" text={filtersActive ? 'Try other filters.' : 'Write your first post.'} />}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span>
+              {pagination.total ? `${pagination.total} posts · ` : ''}Page {pagination.page} of {pagination.totalPages}
+            </span>
+            <span className="flex gap-2">
+              <Button variant="outline" size="sm" disabled={pagination.page <= 1} onClick={() => setQuery({ page: pagination.page - 1 })}>
+                <ChevronLeft className="mr-1 h-4 w-4" aria-hidden /> Previous
+              </Button>
+              <Button variant="outline" size="sm" disabled={pagination.page >= pagination.totalPages} onClick={() => setQuery({ page: pagination.page + 1 })}>
+                Next <ChevronRight className="ml-1 h-4 w-4" aria-hidden />
+              </Button>
+            </span>
+          </div>
+        }
+      />
     </div>
   );
 }

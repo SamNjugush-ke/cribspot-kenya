@@ -1,15 +1,15 @@
 "use client";
+import { dateTimeLabel } from '@/lib/format';
 
 import { useEffect, useMemo, useState } from "react";
 import RequirePermission from "@/components/super/RequirePermission";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, EmptyState, PageHeader, StatTile, StatusPill, type Column } from "@/components/dashboard/blocks";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { adminFetch } from "@/lib/adminFetch";
 import { API_BASE } from "@/lib/api";
+import { notify } from "@/lib/feedback";
 
 type AuditRow = {
   id: string;
@@ -170,7 +170,7 @@ function AuditInner() {
 
       await downloadWithAuth(url, filename);
     } catch (e: any) {
-      alert(e?.message || "Audit export failed");
+      notify(e?.message || "Audit export failed");
     }
   }
 
@@ -179,200 +179,125 @@ function AuditInner() {
     setOpen(true);
   }
 
+  const auditCols: Column<AuditRow>[] = [
+    { key: "time", header: "When", cell: (r) => <span className="whitespace-nowrap">{dateTimeLabel(r.createdAt)}</span> },
+    { key: "action", header: "Action", cell: (r) => <StatusPill tone={/FAILED|BANNED|REJECT|DELETE|SUSPEND/.test(r.action) ? "red" : /IMPERSONAT/.test(r.action) ? "amber" : "blue"}>{r.action}</StatusPill> },
+    { key: "actor", header: "Who", cell: (r) => <span className="whitespace-nowrap">{r.actor?.email || r.actor?.name || r.actorId || "—"}</span> },
+    { key: "target", header: "Target", cell: (r) => <span className="whitespace-nowrap">{(r.targetType || "—") + (r.targetId ? `:${r.targetId}` : "")}</span> },
+    {
+      key: "imp",
+      header: "Acting as",
+      cell: (r) => (r.impersonatedUserId ? <StatusPill tone="amber">as {r.impersonatedUserId}</StatusPill> : <span>—</span>),
+    },
+    { key: "meta", header: "Details", cell: (r) => <span className="block max-w-[320px] truncate text-xs text-[#5F6673]">{r.metadata ? previewJson(r.metadata) : "—"}</span> },
+    {
+      key: "view",
+      header: "View",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (r) => (
+        <Button size="sm" variant="outline" onClick={() => openDetails(r)} aria-label={`View ${r.action} at ${dateTimeLabel(r.createdAt)}`}>
+          View
+        </Button>
+      ),
+    },
+  ];
+
   return (
-    <section className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Audit Log</h1>
-          <p className="text-sm text-gray-600">
-            VIEW_SYSTEM_LOGS gated. Filter + export supported.
-          </p>
-        </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Audit log"
+        description="Who did what and when. Filter the list and export it."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => exportAudit("csv")}>
+              Export CSV
+            </Button>
+            <Button variant="outline" onClick={() => exportAudit("json")}>
+              Export JSON
+            </Button>
+            <Button onClick={load}>Refresh</Button>
+          </>
+        }
+      />
 
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => exportAudit("csv")}>
-            Export CSV
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => exportAudit("json")}>
-            Export JSON
-          </Button>
-          <Button size="sm" className="bg-brand-blue text-white" onClick={load}>
-            Refresh
-          </Button>
-        </div>
-      </div>
+      <section className="grid gap-3 sm:grid-cols-3" aria-label="Summary">
+        <StatTile label="Entries loaded" value={items.length.toLocaleString("en-KE")} />
+        <StatTile label="Matching the filters" value={total.toLocaleString("en-KE")} />
+        <StatTile label="While acting as someone else" value={items.filter((r) => r.impersonatedUserId).length.toLocaleString("en-KE")} />
+      </section>
 
-      <Card className="shadow-soft">
-        <CardContent className="p-4 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-            <div className="md:col-span-2">
-              <Label>Search</Label>
+      <DataTable
+        caption="Audit log"
+        rows={pageSlice}
+        columns={auditCols}
+        rowKey={(r) => r.id}
+        loading={loading}
+        pageSize={Math.max(limit, 100)}
+        toolbarStart={
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+              <span className="sr-only">Search the audit log</span>
               <Input
-                placeholder="action / actor / target / impersonation…"
+                placeholder="Action, person, target or acting as"
                 value={q}
                 onChange={(e) => {
                   setQ(e.target.value);
                   setPage(1);
                 }}
+                className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
               />
-            </div>
-
-            <div>
-              <Label>Action</Label>
-              <select
-                value={action}
-                onChange={(e) => {
-                  setAction(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full border rounded px-3 py-2"
-              >
-                <option value="ALL">All</option>
-                {knownActions.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <Label>From</Label>
-              <Input
-                type="date"
-                value={from}
-                onChange={(e) => {
-                  setFrom(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </div>
-
-            <div>
-              <Label>To</Label>
-              <Input
-                type="date"
-                value={to}
-                onChange={(e) => {
-                  setTo(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </div>
+            </label>
+            <select
+              aria-label="Filter by action"
+              value={action}
+              onChange={(e) => {
+                setAction(e.target.value);
+                setPage(1);
+              }}
+              className="h-9 rounded-lg border border-input bg-white px-2 text-sm"
+            >
+              <option value="ALL">All actions</option>
+              {knownActions.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+            <Input aria-label="From date" type="date" className="h-9 w-40" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+            <Input aria-label="To date" type="date" className="h-9 w-40" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 justify-between">
-            <div className="text-xs text-gray-500">
-              Showing <b>{Math.min(total, (currentPage - 1) * limit + 1)}</b>–<b>{Math.min(total, currentPage * limit)}</b> of{" "}
-              <b>{total}</b>
-            </div>
-
+        }
+        empty={<EmptyState title="No audit entries match your filters" />}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span>
+              Showing <b>{Math.min(total, (currentPage - 1) * limit + 1)}</b>–<b>{Math.min(total, currentPage * limit)}</b> of <b>{total}</b>
+            </span>
             <div className="flex items-center gap-2">
-              <Label className="text-xs">Rows</Label>
-              <select
-                value={limit}
-                onChange={(e) => {
-                  setLimit(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="border rounded px-2 py-1 text-sm"
-              >
+              <label htmlFor="audit-rows" className="text-xs">
+                Rows
+              </label>
+              <select id="audit-rows" value={limit} onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
                 {[10, 20, 50, 100].map((n) => (
                   <option key={n} value={n}>
                     {n}
                   </option>
                 ))}
               </select>
-
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={currentPage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                Prev
+              <Button size="sm" variant="outline" disabled={currentPage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                Previous
               </Button>
-              <div className="text-sm text-gray-700">
-                Page <b>{currentPage}</b> / <b>{totalPages}</b>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={currentPage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
+              <span>
+                Page <b>{currentPage}</b> of <b>{totalPages}</b>
+              </span>
+              <Button size="sm" variant="outline" disabled={currentPage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
                 Next
               </Button>
             </div>
           </div>
-        </CardContent>
-      </Card>
-
-      {loading ? (
-        <p className="text-sm text-gray-600">Loading…</p>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border bg-white shadow-soft">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="whitespace-nowrap">Time</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Target</TableHead>
-                <TableHead>Impersonation</TableHead>
-                <TableHead>Meta</TableHead>
-                <TableHead className="text-right"> </TableHead>
-              </TableRow>
-            </TableHeader>
-
-            <TableBody>
-              {pageSlice.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell className="whitespace-nowrap">{new Date(r.createdAt).toLocaleString()}</TableCell>
-
-                  <TableCell className="font-medium whitespace-nowrap">{r.action}</TableCell>
-
-                  <TableCell className="whitespace-nowrap">
-                    {r.actor?.email || r.actor?.name || r.actorId || "—"}
-                  </TableCell>
-
-                  <TableCell className="whitespace-nowrap">
-                    {(r.targetType || "—") + (r.targetId ? `:${r.targetId}` : "")}
-                  </TableCell>
-
-                  <TableCell className="whitespace-nowrap">
-                    {r.impersonatedUserId ? (
-                      <span className="text-xs rounded px-2 py-1 bg-brand-sky/10 text-brand-blue">
-                        as {r.impersonatedUserId}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </TableCell>
-
-                  <TableCell className="max-w-[360px] truncate text-xs text-gray-600">
-                    {r.metadata ? previewJson(r.metadata) : "—"}
-                  </TableCell>
-
-                  <TableCell className="text-right whitespace-nowrap">
-                    <Button size="sm" variant="outline" onClick={() => openDetails(r)}>
-                      View
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-
-              {!pageSlice.length && (
-                <TableRow>
-                  <TableCell colSpan={7} className="text-center text-gray-500 py-6">
-                    No audit entries match your filters
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+        }
+      />
 
       {/* Details modal */}
       <Dialog open={open} onOpenChange={setOpen}>
@@ -385,20 +310,20 @@ function AuditInner() {
             <div className="space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
                 <div className="rounded-lg border p-3">
-                  <div className="text-xs text-gray-500">Action</div>
+                  <div className="text-xs text-[#5F6673]">Action</div>
                   <div className="font-semibold">{selected.action}</div>
 
-                  <div className="mt-2 text-xs text-gray-500">Time</div>
-                  <div>{new Date(selected.createdAt).toLocaleString()}</div>
+                  <div className="mt-2 text-xs text-[#5F6673]">Time</div>
+                  <div>{dateTimeLabel(selected.createdAt)}</div>
                 </div>
 
                 <div className="rounded-lg border p-3">
-                  <div className="text-xs text-gray-500">Actor</div>
+                  <div className="text-xs text-[#5F6673]">Actor</div>
                   <div className="font-semibold">
                     {selected.actor?.email || selected.actor?.name || selected.actorId || "—"}
                   </div>
 
-                  <div className="mt-2 text-xs text-gray-500">Target</div>
+                  <div className="mt-2 text-xs text-[#5F6673]">Target</div>
                   <div>
                     {(selected.targetType || "—") + (selected.targetId ? `:${selected.targetId}` : "")}
                   </div>
@@ -407,15 +332,15 @@ function AuditInner() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
                 <div className="rounded-lg border p-3">
-                  <div className="text-xs text-gray-500">Impersonated user</div>
+                  <div className="text-xs text-[#5F6673]">Impersonated user</div>
                   <div className="font-semibold">{selected.impersonatedUserId || "—"}</div>
 
-                  <div className="mt-2 text-xs text-gray-500">IP</div>
+                  <div className="mt-2 text-xs text-[#5F6673]">IP</div>
                   <div className="truncate">{selected.ip || "—"}</div>
                 </div>
 
                 <div className="rounded-lg border p-3">
-                  <div className="text-xs text-gray-500">User-Agent</div>
+                  <div className="text-xs text-[#5F6673]">User-Agent</div>
                   <div className="truncate">{selected.userAgent || "—"}</div>
                 </div>
               </div>
@@ -442,8 +367,8 @@ function AuditInner() {
           )}
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Close
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              Done
             </Button>
           </DialogFooter>
         </DialogContent>

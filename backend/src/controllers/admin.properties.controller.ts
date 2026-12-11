@@ -1,19 +1,19 @@
 // backend/src/controllers/admin.properties.controller.ts
 import { Request, Response } from "express";
+import { AllowanceKind, AllowanceReleaseReason } from "@prisma/client";
+import { AllowanceError, archiveInTx, release } from "../modules/allowances/allowance.service";
+import { assertPublishable, ListingQualityError, qualityErrorBody, unitTypeProblems } from "../modules/properties/listingQuality";
+import { uploadFilePath } from "../lib/http/uploadUrls";
+import { acceptedType, IMAGE_TYPES, uploadsRoot } from "../lib/files/fileType";
 import prisma from "../utils/prisma";
 import { auditLog } from "../utils/audit";
 import { ListingStatus } from "@prisma/client";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { serverError, logError } from "../lib/http/serverError";
 
-const RAW_PUBLIC_BASE = process.env.PUBLIC_BASE_URL || "http://localhost:4000";
-function pickPublicBase(raw: string) {
-  const first = raw.split(",").map((s) => s.trim()).find(Boolean);
-  return first || "http://localhost:4000";
-}
-const PUBLIC_BASE = pickPublicBase(RAW_PUBLIC_BASE);
-const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
+const UPLOADS_ROOT = uploadsRoot();
 
 function ensureDirSync(dir: string) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -54,22 +54,6 @@ function parseListingStatus(v: any): ListingStatus | undefined {
   return undefined;
 }
 
-async function removePhysicalImagesForProperty(id: string) {
-  const images = await prisma.image.findMany({ where: { propertyId: id } });
-  try {
-    for (const img of images) {
-      const uploadsPrefix = `${PUBLIC_BASE}/uploads/`;
-      if (img.url.startsWith(uploadsPrefix)) {
-        const rel = img.url.substring(uploadsPrefix.length);
-        const abs = path.join(UPLOADS_ROOT, rel);
-        if (fs.existsSync(abs)) fs.unlinkSync(abs);
-      }
-    }
-    const propDir = path.join(UPLOADS_ROOT, "properties", id);
-    if (fs.existsSync(propDir)) fs.rmSync(propDir, { recursive: true, force: true });
-  } catch {}
-}
-
 export async function adminPatchProperty(req: Request, res: Response) {
   try {
     const id = String(req.params.id);
@@ -108,7 +92,48 @@ export async function adminPatchProperty(req: Request, res: Response) {
     const w = asNullableString(ward);
     if (w !== undefined) data.ward = w;
 
-    const updated = await prisma.property.update({ where: { id }, data });
+    // W3-0b (H-028): A-46 applies to admin edits and admin publishing too. Unknown unit types are
+    // refused whenever units are sent; the full rules apply when the listing is PUBLISHED after the
+    // edit. Taking a listing offline (or archiving it) is always allowed.
+    if (Array.isArray(units)) {
+      const typeProblems = unitTypeProblems(units);
+      if (typeProblems.length) return res.status(400).json(qualityErrorBody(typeProblems));
+    }
+    const current = await prisma.property.findUnique({ where: { id }, include: { units: true, images: true } });
+    if (!current) return res.status(404).json({ message: "Property not found" });
+    if ((data.status ?? current.status) === ListingStatus.PUBLISHED) {
+      try {
+        assertPublishable({
+          title: data.title ?? current.title,
+          location: data.location ?? current.location,
+          description: data.description ?? current.description,
+          county: data.county !== undefined ? data.county : current.county,
+          constituency: data.constituency !== undefined ? data.constituency : current.constituency,
+          ward: data.ward !== undefined ? data.ward : current.ward,
+          units: Array.isArray(units) ? units : current.units,
+          images: Array.isArray(images) ? images : current.images,
+        });
+      } catch (err) {
+        if (err instanceof ListingQualityError) return res.status(400).json(qualityErrorBody(err.problems));
+        // safe: domain error message (AllowanceError texts are written for end users)
+        if (err instanceof AllowanceError) return res.status(400).json({ message: err.message, code: err.code, missing: err.missing ?? [] });
+        throw err;
+      }
+    }
+
+    // T-035: an admin taking a listing offline or unfeaturing it releases the allocations (reason
+    // ADMIN; the allowance is not returned). Admins may publish or feature without an allowance
+    // (moderation override); such listings carry no allocation.
+    const updated = await prisma.$transaction(async (tx) => {
+      if (data.status !== undefined && data.status !== "PUBLISHED") {
+        await release(tx, id, [AllowanceKind.RENTAL_LISTING, AllowanceKind.RENTAL_FEATURED], AllowanceReleaseReason.ADMIN);
+        data.featured = false;
+      } else if (data.featured === false) {
+        await release(tx, id, [AllowanceKind.RENTAL_FEATURED], AllowanceReleaseReason.ADMIN);
+      }
+      if (data.status === "PUBLISHED") data.publishedAt = new Date();
+      return tx.property.update({ where: { id }, data });
+    });
 
     if (Array.isArray(units)) {
       await prisma.unit.deleteMany({ where: { propertyId: id } });
@@ -165,7 +190,7 @@ export async function adminPatchProperty(req: Request, res: Response) {
 
     return res.json({ ok: true, property: updated });
   } catch (err: any) {
-    console.error(err);
+    logError("admin.properties.controller failed", err);
     return res.status(500).json({ message: "Failed to update property" });
   }
 }
@@ -178,20 +203,12 @@ export async function adminDeleteProperty(req: Request, res: Response) {
     const property = await prisma.property.findUnique({ where: { id }, select: { id: true, title: true } });
     if (!property) return res.status(404).json({ message: "Property not found" });
 
-    await removePhysicalImagesForProperty(id);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.favorite.deleteMany({ where: { propertyId: id } });
-      await tx.listingBoost.deleteMany({ where: { propertyId: id } });
-      await tx.propertyAmenity.deleteMany({ where: { propertyId: id } });
-      await tx.image.deleteMany({ where: { propertyId: id } });
-      await tx.unit.deleteMany({ where: { propertyId: id } });
-      await tx.property.delete({ where: { id } });
-    });
+    // D-36 (T-049): archived, not deleted (photos and history kept; allowances released).
+    await prisma.$transaction((tx) => archiveInTx(tx, null, id));
 
     try {
       await auditLog(req, {
-        action: "ADMIN_PROPERTY_DELETED",
+        action: "ADMIN_PROPERTY_ARCHIVED",
         targetType: "PROPERTY",
         targetId: id,
         metadata: { title: property.title, reason },
@@ -200,7 +217,7 @@ export async function adminDeleteProperty(req: Request, res: Response) {
 
     return res.json({ ok: true, message: "Property deleted" });
   } catch (err: any) {
-    console.error(err);
+    logError("admin.properties.controller failed", err);
     return res.status(500).json({ message: "Failed to delete property" });
   }
 }
@@ -214,18 +231,20 @@ export async function adminUploadPropertyImage(req: Request, res: Response) {
     const file = (req as any).file as Express.Multer.File | undefined;
     if (!file) return res.status(400).json({ message: "No file uploaded (field name must be 'file')" });
 
-    const safeExt = path.extname(file.originalname || "").toLowerCase() || ".jpg";
-    const name = crypto.randomBytes(10).toString("hex") + safeExt;
+    // Type from the content, extension from the server (T-022).
+    const type = acceptedType(file.buffer, IMAGE_TYPES);
+    if (!type) return res.status(415).json({ message: "Unsupported file type. Upload a JPEG, PNG, GIF or WebP image." });
+    const name = crypto.randomBytes(10).toString("hex") + type.ext;
     const dir = path.join(UPLOADS_ROOT, "properties", propertyId);
     ensureDirSync(dir);
     const abs = path.join(dir, name);
     fs.writeFileSync(abs, file.buffer);
 
-    const publicUrl = `${pickPublicBase(process.env.PUBLIC_BASE_URL || "") || PUBLIC_BASE}/uploads/properties/${propertyId}/${name}`;
+    const publicUrl = `/uploads/properties/${propertyId}/${name}`; // T-022b: stored relative
     const created = await prisma.image.create({ data: { url: publicUrl, propertyId } });
     return res.status(201).json(created);
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to upload image", error: String(err) });
+    return serverError(res, "Failed to upload image", err);
   }
 }
 
@@ -243,17 +262,14 @@ export async function adminRemovePropertyImage(req: Request, res: Response) {
     }
 
     try {
-      const uploadsPrefix = `${PUBLIC_BASE}/uploads/`;
-      if (img.url.startsWith(uploadsPrefix)) {
-        const rel = img.url.substring(uploadsPrefix.length);
-        const abs = path.join(UPLOADS_ROOT, rel);
-        if (fs.existsSync(abs)) fs.unlinkSync(abs);
-      }
+      // T-022b: relative or own-origin URL → contained file path.
+      const abs = uploadFilePath(img.url, UPLOADS_ROOT);
+      if (abs && fs.existsSync(abs)) fs.unlinkSync(abs);
     } catch {}
 
     await prisma.image.delete({ where: { id: imageId } });
     return res.json({ ok: true, message: "Image removed" });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to remove image", error: String(err) });
+    return serverError(res, "Failed to remove image", err);
   }
 }

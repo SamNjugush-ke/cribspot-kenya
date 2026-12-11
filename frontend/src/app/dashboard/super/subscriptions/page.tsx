@@ -1,17 +1,18 @@
 // frontend/src/app/dashboard/super/subscriptions/page.tsx
 "use client";
+import { dayLabel } from '@/lib/format';
 
 import { useEffect, useMemo, useState } from "react";
-import Guard from "@/components/auth/Guard";
+import RequirePermission from "@/components/super/RequirePermission";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, EmptyState, PageHeader, StatTile, StatusPill, type Column } from "@/components/dashboard/blocks";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ReasonConfirmModal from "@/components/super/ReasonConfirmModal";
 import { adminFetch } from "@/lib/adminFetch";
 import { API_BASE } from "@/lib/api";
+import { notify } from "@/lib/feedback";
 
 type Plan = {
   id: string;
@@ -32,15 +33,17 @@ type SubscriptionRow = {
   isActive: boolean;
   remainingListings: number;
   remainingFeatured: number;
+  remainingStayListings?: number | null;
+  remainingStayFeatured?: number | null;
   plan?: Partial<Plan> | null;
   user?: { id: string; email: string; name?: string | null } | null;
 };
 
 export default function SuperAdminSubscriptionsPage() {
   return (
-    <Guard allowed={["SUPER_ADMIN"]}>
+    <RequirePermission anyOf={["VIEW_QUOTA_DASHBOARDS"]}>
       <SubscriptionsInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -127,7 +130,7 @@ function SubscriptionsInner() {
     return out;
   }, [items, q, activeOnly, expiringInDays]);
 
-  function confirm(title: string, fn: (reason: string) => Promise<void>) {
+  function askWithReason(title: string, fn: (reason: string) => Promise<void>) {
     setConfirmTitle(title);
     setConfirmAction(() => fn);
     setConfirmOpen(true);
@@ -186,7 +189,7 @@ function SubscriptionsInner() {
       const url = `${API_BASE}/api/admin/exports/subscriptions`;
 
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) return alert("Export failed");
+      if (!res.ok) return notify("Export failed");
       const blob = await res.blob();
 
       const a = document.createElement("a");
@@ -199,145 +202,127 @@ function SubscriptionsInner() {
     }
   }
 
+  const soon = (s: SubscriptionRow) => new Date(s.expiresAt).getTime() - Date.now() < 7 * 24 * 60 * 60 * 1000;
+  const subCols: Column<SubscriptionRow>[] = [
+    {
+      key: "user",
+      header: "Lister",
+      cell: (s) => (
+        <span className="block min-w-[200px]">
+          <strong>{s.user?.email ?? s.userId}</strong>
+          <span className="block truncate text-xs text-[#5F6673]">{s.user?.name ?? "—"}</span>
+        </span>
+      ),
+    },
+    {
+      key: "plan",
+      header: "Package",
+      cell: (s) => (
+        <span className="block min-w-[180px]">
+          {s.plan?.name ?? s.planId}
+          <span className="block text-xs text-[#5F6673]">
+            Rentals {Number(s.plan?.totalListings ?? 0)} · featured {Number(s.plan?.featuredListings ?? 0)}
+          </span>
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      cell: (s) => (!s.isActive ? <StatusPill tone="grey">Ended</StatusPill> : soon(s) ? <StatusPill tone="amber">Ends soon</StatusPill> : <StatusPill tone="green">Active</StatusPill>),
+    },
+    { key: "start", header: "Started", cell: (s) => <span className="whitespace-nowrap">{s.startedAt ? dayLabel(s.startedAt) : "—"}</span> },
+    { key: "exp", header: "Expires", cell: (s) => <span className={`whitespace-nowrap ${soon(s) && s.isActive ? "font-semibold text-[#B3261E]" : ""}`}>{s.expiresAt ? dayLabel(new Date(s.expiresAt)) : "—"}</span> },
+    {
+      key: "left",
+      header: "Left",
+      cell: (s) => (
+        <span className="block min-w-[150px] text-sm">
+          Rentals <b>{s.remainingListings ?? 0}</b> · featured <b>{s.remainingFeatured ?? 0}</b>
+          {s.remainingStayListings || s.remainingStayFeatured ? (
+            <span className="block">
+              BnB stays <b>{s.remainingStayListings ?? 0}</b> · featured <b>{s.remainingStayFeatured ?? 0}</b>
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      key: "act",
+      header: "Actions",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (s) => (
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={() => openExtend(s)}>
+            Extend
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              askWithReason("Reset subscription usage (remaining quotas)", async (reason) => {
+                await doResetUsage(s, reason);
+              })
+            }
+          >
+            Reset usage
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
   return (
-    <section className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-bold">Subscriptions</h1>
-          <p className="text-sm text-gray-600">Admin view of all subscriptions + grant/extend/reset actions.</p>
-        </div>
-
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={loadAll}>Refresh</Button>
-          <Button variant="outline" disabled={exportBusy} onClick={exportSubs}>
-            {exportBusy ? "Exporting…" : "Export"}
-          </Button>
-          <Button className="bg-brand-blue text-white" onClick={() => setGrantOpen(true)}>
-            Grant Subscription
-          </Button>
-        </div>
-      </div>
-
-      <Card className="shadow-soft">
-        <CardContent className="p-4 space-y-3">
-          <div className="flex flex-wrap items-end gap-2">
-            <div>
-              <Label>Search</Label>
-              <Input className="w-72" placeholder="user email / plan / ids…" value={q} onChange={(e) => setQ(e.target.value)} />
-            </div>
-
-            <div>
-              <Label>Status</Label>
-              <select
-                className="rounded-md border px-3 py-2 w-40"
-                value={activeOnly}
-                onChange={(e) => setActiveOnly(e.target.value as any)}
-              >
-                <option value="ALL">All</option>
-                <option value="ACTIVE">Active only</option>
-                <option value="INACTIVE">Inactive only</option>
-              </select>
-            </div>
-
-            <div>
-              <Label>Expiring in (days)</Label>
-              <Input
-                className="w-44"
-                type="number"
-                min={0}
-                placeholder="e.g. 14"
-                value={expiringInDays}
-                onChange={(e) => setExpiringInDays(e.target.value)}
-              />
-            </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Subscriptions"
+        description="Every package listers hold. Give a package, extend it or reset its allowances."
+        actions={
+          <>
+            <Button variant="outline" onClick={loadAll}>
+              Refresh
+            </Button>
+            <Button variant="outline" disabled={exportBusy} onClick={exportSubs}>
+              {exportBusy ? "Exporting…" : "Export"}
+            </Button>
+            <Button onClick={() => setGrantOpen(true)}>Give a package</Button>
+          </>
+        }
+      />
+      <section className="grid gap-3 sm:grid-cols-3" aria-label="Subscriptions">
+        <StatTile label="Active" value={String(items.filter((s) => s.isActive).length)} />
+        <StatTile label="Ending within 7 days" value={String(items.filter((s) => s.isActive && soon(s)).length)} />
+        <StatTile label="Ended" value={String(items.filter((s) => !s.isActive).length)} />
+      </section>
+      <DataTable
+        caption="Subscriptions"
+        rows={displayed}
+        columns={subCols}
+        rowKey={(s) => s.id}
+        loading={loading}
+        toolbarStart={
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+              <span className="sr-only">Search subscriptions</span>
+              <Input placeholder="Lister email, package or id" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            </label>
+            <label htmlFor="exp-days" className="text-sm">
+              Expiring within
+            </label>
+            <Input id="exp-days" className="h-9 w-24" type="number" min={0} placeholder="days" value={expiringInDays} onChange={(e) => setExpiringInDays(e.target.value)} />
           </div>
-        </CardContent>
-      </Card>
-
-      {loading ? (
-        <div className="text-sm text-gray-600">Loading…</div>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border bg-white shadow-soft">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>User</TableHead>
-                <TableHead>Plan</TableHead>
-                <TableHead>Active</TableHead>
-                <TableHead>Started</TableHead>
-                <TableHead>Expires</TableHead>
-                <TableHead>Remaining</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-
-            <TableBody>
-              {displayed.map((s) => {
-                const exp = new Date(s.expiresAt);
-                const expSoon = exp.getTime() - Date.now() < 7 * 24 * 60 * 60 * 1000;
-
-                return (
-                  <TableRow key={s.id}>
-                    <TableCell className="min-w-[240px]">
-                      <div className="font-medium">{s.user?.email ?? s.userId}</div>
-                      <div className="text-xs text-gray-500 truncate">{s.user?.name ?? "—"}</div>
-                    </TableCell>
-
-                    <TableCell className="min-w-[220px]">
-                      <div className="font-medium">{s.plan?.name ?? s.planId}</div>
-                      <div className="text-xs text-gray-500">
-                        Listings: {Number(s.plan?.totalListings ?? 0)} · Featured: {Number(s.plan?.featuredListings ?? 0)}
-                      </div>
-                    </TableCell>
-
-                    <TableCell>{s.isActive ? "Yes" : "No"}</TableCell>
-
-                    <TableCell className="whitespace-nowrap">
-                      {s.startedAt ? new Date(s.startedAt).toLocaleDateString() : "—"}
-                    </TableCell>
-
-                    <TableCell className={`whitespace-nowrap ${expSoon ? "text-brand-red font-semibold" : ""}`}>
-                      {s.expiresAt ? exp.toLocaleDateString() : "—"}
-                    </TableCell>
-
-                    <TableCell className="min-w-[180px]">
-                      <div>Listings: <b>{s.remainingListings ?? 0}</b></div>
-                      <div>Featured: <b>{s.remainingFeatured ?? 0}</b></div>
-                    </TableCell>
-
-                    <TableCell className="text-right whitespace-nowrap">
-                      <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => openExtend(s)}>
-                          Extend
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            confirm("Reset subscription usage (remaining quotas)", async (reason) => {
-                              await doResetUsage(s, reason);
-                            })
-                          }
-                        >
-                          Reset usage
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-
-              {!displayed.length && (
-                <TableRow>
-                  <TableCell colSpan={7} className="text-center text-gray-500 py-8">
-                    No subscriptions match your filters.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+        }
+        filterLabel="Show packages"
+        filters={[
+          { value: "ALL", label: "All" },
+          { value: "ACTIVE", label: "Active" },
+          { value: "INACTIVE", label: "Ended" },
+        ]}
+        filter={activeOnly}
+        onFilter={(v) => setActiveOnly(v as "ALL" | "ACTIVE" | "INACTIVE")}
+        empty={<EmptyState title="No subscriptions match your filters" />}
+      />
 
       {/* Grant dialog -> confirm reason in ReasonConfirmModal */}
       <Dialog open={grantOpen} onOpenChange={setGrantOpen}>
@@ -350,14 +335,14 @@ function SubscriptionsInner() {
             <div>
               <Label>User ID</Label>
               <Input value={grantUserId} onChange={(e) => setGrantUserId(e.target.value)} placeholder="paste userId…" />
-              <div className="text-xs text-gray-500 mt-1">
+              <div className="text-xs text-[#5F6673] mt-1">
                 Tip: from Users page, copy the userId. (We can upgrade to a searchable picker later.)
               </div>
             </div>
 
             <div>
               <Label>Plan</Label>
-              <select
+              <select aria-label="Package to grant"
                 className="rounded-md border px-3 py-2 w-full"
                 value={grantPlanId}
                 onChange={(e) => setGrantPlanId(e.target.value)}
@@ -373,11 +358,11 @@ function SubscriptionsInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setGrantOpen(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setGrantOpen(false)}>Cancel</Button>
             <Button
               className="bg-brand-blue text-white"
               onClick={() =>
-                confirm("Grant subscription (requires reason)", async (reason) => {
+                askWithReason("Grant subscription (requires reason)", async (reason) => {
                   await doGrant(reason);
                 })
               }
@@ -396,7 +381,7 @@ function SubscriptionsInner() {
           </DialogHeader>
 
           <div className="space-y-3">
-            <div className="text-sm text-gray-600">
+            <div className="text-sm text-[#5F6673]">
               {target ? (
                 <>
                   Extending <b>{target.user?.email ?? target.userId}</b> · <b>{target.plan?.name ?? target.planId}</b>
@@ -413,11 +398,11 @@ function SubscriptionsInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setExtendOpen(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setExtendOpen(false)}>Cancel</Button>
             <Button
               className="bg-brand-blue text-white"
               onClick={() =>
-                confirm("Extend subscription (requires reason)", async (reason) => {
+                askWithReason("Extend subscription (requires reason)", async (reason) => {
                   await doExtend(reason);
                 })
               }

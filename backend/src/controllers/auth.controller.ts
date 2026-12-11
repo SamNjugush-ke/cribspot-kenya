@@ -1,40 +1,27 @@
+import crypto from "crypto";
+import { clearFailures, lockedMinutes, recordFailure, throttleKey } from "../modules/auth/loginThrottle";
+import { logError } from "../lib/http/serverError";
 import { Request, Response } from "express";
+import { env } from "../config/env";
 import bcrypt from "bcryptjs";
 import prisma from "../utils/prisma";
 import { generateToken } from "../utils/jwt";
+import { REVOKE_TOKENS } from "../lib/auth/freshUser";
 import { sendMail } from "../utils/mailer";
 import { generateTokenPair, hashToken, minutesFromNow } from "../utils/tokens";
 import { resetPasswordTemplate, verifyEmailTemplate } from "../utils/emailTemplates";
+import { serverError } from "../lib/http/serverError";
+import { KENYAN_PHONE_HINT, normaliseKenyanMsisdn } from "../lib/phone";
 
-/** Normalize a Kenyan MSISDN to digits-only E.164 (2547XXXXXXXX or 2541XXXXXXXX). */
-function normalizeMsisdn(input: string | undefined | null): string | null {
-  if (!input) return null;
-  const digits = String(input).replace(/\D+/g, "");
-
-  // Already 254XXXXXXXXX (12 digits)
-  if (/^254\d{9}$/.test(digits)) return digits;
-
-  // 07/01XXXXXXXX (10 digits)
-  if (/^0\d{9}$/.test(digits)) return `254${digits.slice(1)}`;
-
-  // 7/1XXXXXXXX (9 digits)
-  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
-
-  return null;
-}
+/** W6c: the shared Kenyan mobile standard (src/lib/phone.ts). */
+const normalizeMsisdn = (input: string | undefined | null) => normaliseKenyanMsisdn(input ?? "");
 
 function webUrl() {
   const value = (
-    process.env.WEB_URL ||
-    process.env.FRONTEND_URL ||
+    env.WEB_URL ||
+    env.FRONTEND_URL ||
     "https://www.cribspot.co.ke"
   ).replace(/\/+$/, "");
-
-  console.log("[MAIL_LINK_BASE]", {
-    WEB_URL: process.env.WEB_URL,
-    FRONTEND_URL: process.env.FRONTEND_URL,
-    resolved: value,
-  });
 
   return value;
 }
@@ -45,8 +32,9 @@ async function trySendMailOrNull(payload: { to: string; subject: string; html: s
     return { ok: true as const };
   } catch (e: any) {
     // Log once; do not fail the whole auth flow.
-    console.error("[MAIL] send failed:", e?.message || e);
-    return { ok: false as const, error: e };
+    // SMTP error texts can contain the recipient's address: log the name and code only (T-047).
+    logError("[MAIL] send failed", e);
+    return { ok: false as const };
   }
 }
 
@@ -68,7 +56,7 @@ export const signup = async (req: Request, res: Response) => {
     const normalizedPhone = normalizeMsisdn(phone);
     if (!normalizedPhone) {
       return res.status(400).json({
-        message: "Phone is required and must be valid (e.g. 2547XXXXXXXX or 07XXXXXXXX).",
+        message: `Phone is required. ${KENYAN_PHONE_HINT}`,
       });
     }
 
@@ -141,9 +129,13 @@ export const signup = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Duplicate value." });
     }
 
-    return res.status(500).json({ message: "Signup failed", error: err?.message || err });
+    return serverError(res, "Signup failed", err);
   }
 };
+
+// A bcrypt hash of a random secret, computed once, compared against for unknown emails (T-053).
+let dummy: Promise<string> | null = null;
+const dummyHash = () => (dummy ??= bcrypt.hash(crypto.randomBytes(16).toString("hex"), 10));
 
 export const login = async (req: Request, res: Response) => {
   try {
@@ -154,11 +146,26 @@ export const login = async (req: Request, res: Response) => {
     }
 
     const emailLower = String(email).trim().toLowerCase();
-    const user = await prisma.user.findUnique({ where: { email: emailLower } });
+    // T-053 (R-M5): a locked account key answers the same whatever the password (and whether
+    // the account exists), so guessing cannot continue during the lock.
+    const key = throttleKey(emailLower);
+    const minutes = await lockedMinutes(key);
+    if (minutes > 0) {
+      return res.status(429).json({
+        message: `Too many failed sign-in attempts. Please try again in ${minutes} minute${minutes === 1 ? "" : "s"}, or reset your password.`,
+        code: "ACCOUNT_LOCKED",
+      });
+    }
 
-    if (!user) {
+    const user = await prisma.user.findUnique({ where: { email: emailLower } });
+    // The password is checked first (against a dummy hash for unknown emails, so timing is alike);
+    // only then is the account's state (banned, unverified, deactivated) disclosed.
+    const isMatch = await bcrypt.compare(password, user?.password ?? (await dummyHash()));
+    if (!user || !isMatch) {
+      await recordFailure(key);
       return res.status(401).json({ message: "Invalid credentials" });
     }
+    await clearFailures(key);
 
     if (user.isBanned) {
       return res.status(403).json({
@@ -175,12 +182,12 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return res.status(401).json({ message: "Invalid credentials" });
+    // D-39: a deactivated account cannot sign in.
+    if (user.deactivatedAt) {
+      return res.status(403).json({ message: "This account has been deactivated. Contact support to reactivate it.", code: "ACCOUNT_DEACTIVATED" });
     }
 
-    const token = generateToken({ id: user.id, role: user.role });
+    const token = generateToken({ id: user.id, role: user.role, tv: user.tokenVersion });
 
     return res.status(200).json({
       message: "Login successful",
@@ -194,7 +201,7 @@ export const login = async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ message: "Login failed", error: err?.message || err });
+    return serverError(res, "Login failed", err);
   }
 };
 
@@ -220,9 +227,36 @@ export const verifyEmail = async (req: Request, res: Response) => {
 
     return res.json({ ok: true, message: "Email confirmed" });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to verify email", error: err?.message || err });
+    return serverError(res, "Failed to verify email", err);
   }
 };
+
+/**
+ * T-032 (R-H3): forgot-password and resend-verification answer identically whether or not the
+ * email belongs to an account, so they cannot be used to discover accounts. The email (if any)
+ * is sent in the background; a send failure is logged, never revealed.
+ */
+const RESEND_GENERIC = {
+  message: "If that email belongs to an account that still needs confirming, we've sent a new confirmation link. Please check your inbox (and spam).",
+};
+const FORGOT_GENERIC = {
+  message: "If an account exists for that email, we've sent you an email with the next step. Please check your inbox (and spam).",
+};
+
+function sendInBackground(payload: { to: string; subject: string; html: string }) {
+  void trySendMailOrNull(payload);
+}
+
+async function issueVerificationEmail(user: { id: string; email: string; name: string }) {
+  const { token, tokenHash } = generateTokenPair(32);
+  await prisma.emailVerificationToken.deleteMany({ where: { userId: user.id } });
+  await prisma.emailVerificationToken.create({ data: { userId: user.id, tokenHash, expiresAt: minutesFromNow(30) } });
+  sendInBackground({
+    to: user.email,
+    subject: "Confirm your email - CribSpot Kenya",
+    html: verifyEmailTemplate({ name: user.name, verifyUrl: `${webUrl()}/verify-email?token=${token}` }),
+  });
+}
 
 export const resendVerification = async (req: Request, res: Response) => {
   try {
@@ -231,33 +265,11 @@ export const resendVerification = async (req: Request, res: Response) => {
     if (!emailLower) return res.status(400).json({ message: "email is required" });
 
     const user = await prisma.user.findUnique({ where: { email: emailLower } });
-    if (!user) return res.status(404).json({ message: "No account found for that email." });
-    if (user.emailVerified) return res.status(200).json({ message: "Email is already confirmed." });
+    if (user && !user.emailVerified && !user.isBanned) await issueVerificationEmail(user);
 
-    const { token, tokenHash } = generateTokenPair(32);
-    const expiresAt = minutesFromNow(30);
-
-    await prisma.emailVerificationToken.deleteMany({ where: { userId: user.id } });
-    await prisma.emailVerificationToken.create({ data: { userId: user.id, tokenHash, expiresAt } });
-
-    const verifyUrl = `${webUrl()}/verify-email?token=${token}`;
-
-    const sent = await trySendMailOrNull({
-      to: user.email,
-      subject: "Confirm your email - CribSpot Kenya",
-      html: verifyEmailTemplate({ name: user.name, verifyUrl }),
-    });
-
-    if (!sent.ok) {
-      return res.status(503).json({
-        message: "Verification email could not be sent right now. Please try again in a few minutes.",
-        code: "MAIL_UNAVAILABLE",
-      });
-    }
-
-    return res.json({ message: "Verification email resent. Please check your inbox (and spam)." });
-  } catch (err: any) {
-    return res.status(500).json({ message: "Failed to resend verification email", error: err?.message || err });
+    return res.json(RESEND_GENERIC);
+  } catch {
+    return res.status(500).json({ message: "Failed to resend verification email" });
   }
 };
 
@@ -268,44 +280,25 @@ export const forgotPassword = async (req: Request, res: Response) => {
     if (!emailLower) return res.status(400).json({ message: "email is required" });
 
     const user = await prisma.user.findUnique({ where: { email: emailLower } });
-    if (!user) {
-      return res.status(404).json({
-        message: "We couldn't find an account with that email. Please sign up or confirm your email.",
-        code: "EMAIL_NOT_FOUND",
-      });
+    if (user && !user.isBanned) {
+      if (!user.emailVerified) {
+        // Not confirmed yet: the next step is confirming the email, so that link is sent instead.
+        await issueVerificationEmail(user);
+      } else {
+        const { token, tokenHash } = generateTokenPair(32);
+        await prisma.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } });
+        await prisma.passwordResetToken.create({ data: { userId: user.id, tokenHash, expiresAt: minutesFromNow(30) } });
+        sendInBackground({
+          to: user.email,
+          subject: "Reset your password - CribSpot Kenya",
+          html: resetPasswordTemplate({ name: user.name, resetUrl: `${webUrl()}/reset-password?token=${token}` }),
+        });
+      }
     }
 
-    if (!user.emailVerified) {
-      return res.status(403).json({
-        message: "Please confirm your email first. Use 'Resend verification email' then try again.",
-        code: "EMAIL_NOT_VERIFIED",
-      });
-    }
-
-    const { token, tokenHash } = generateTokenPair(32);
-    const expiresAt = minutesFromNow(30);
-
-    await prisma.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } });
-    await prisma.passwordResetToken.create({ data: { userId: user.id, tokenHash, expiresAt } });
-
-    const resetUrl = `${webUrl()}/reset-password?token=${token}`;
-
-    const sent = await trySendMailOrNull({
-      to: user.email,
-      subject: "Reset your password - CribSpot Kenya",
-      html: resetPasswordTemplate({ name: user.name, resetUrl }),
-    });
-
-    if (!sent.ok) {
-      return res.status(503).json({
-        message: "Password reset email could not be sent right now. Please try again in a few minutes.",
-        code: "MAIL_UNAVAILABLE",
-      });
-    }
-
-    return res.json({ message: "Password reset link sent. Please check your email (and spam)." });
-  } catch (err: any) {
-    return res.status(500).json({ message: "Failed to start password reset", error: err?.message || err });
+    return res.json(FORGOT_GENERIC);
+  } catch {
+    return res.status(500).json({ message: "Failed to start password reset" });
   }
 };
 
@@ -330,7 +323,7 @@ export const resetPassword = async (req: Request, res: Response) => {
 
     await prisma.user.update({
       where: { id: row.userId },
-      data: { password: hashedPassword },
+      data: { password: hashedPassword, ...REVOKE_TOKENS }, // T-031: a reset ends every session
     });
 
     await prisma.passwordResetToken.update({
@@ -340,7 +333,7 @@ export const resetPassword = async (req: Request, res: Response) => {
 
     return res.json({ ok: true, message: "Password updated successfully" });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to reset password", error: err?.message || err });
+    return serverError(res, "Failed to reset password", err);
   }
 };
 
@@ -364,6 +357,6 @@ export const getMe = async (req: Request, res: Response) => {
 
     return res.json({ user });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to load profile", error: err?.message || err });
+    return serverError(res, "Failed to load profile", err);
   }
 };

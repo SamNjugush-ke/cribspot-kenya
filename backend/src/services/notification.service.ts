@@ -1,8 +1,9 @@
 // src/services/notification.service.ts
 import { User, Property, Subscription, SubscriptionPlan } from "@prisma/client";
+import { env } from "../config/env";
 import { sendMail } from "../utils/mailer";
 
-const APP_BASE_URL = (process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/+$/, "");
+const APP_BASE_URL = (env.APP_BASE_URL || "http://localhost:3000").replace(/\/+$/, "");
 const LISTER_BILLING_URL = `${APP_BASE_URL}/dashboard/lister/billing`;
 
 export const Notifications = {

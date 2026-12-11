@@ -1,44 +1,41 @@
-// src/middlewares/rateLimit.ts
-import rateLimit from "express-rate-limit";
-import type { Request } from "express";
+// src/middlewares/rateLimit.ts — request rate limits (T-036, R-H6).
+// Keys are `req.ip` (express-rate-limit's default, IPv6-subnet aware). `req.ip` is correct only
+// because createApp() sets `trust proxy` (1 hop in production behind nginx; loopback hops locally),
+// so a client cannot pick its own key with a forged X-Forwarded-For header.
+import rateLimit, { type Options } from "express-rate-limit";
+import type { Request, Response } from "express";
 
-// IPv6-safe + proxy-aware key generator
-const ipv6SafeKey = (req: Request) => {
-  const xff = req.headers["x-forwarded-for"];
-  const forwarded = Array.isArray(xff) ? xff[0] : xff?.split(",")[0];
-  const raw = (forwarded?.trim() || req.ip || req.socket.remoteAddress || "").toString();
-  // Normalize IPv4-mapped IPv6 like ::ffff:127.0.0.1
-  return raw.replace(/^::ffff:/, "");
+const TOO_MANY = { message: "Too many attempts. Please wait a few minutes and try again.", code: "RATE_LIMITED" };
+
+const common: Partial<Options> = {
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  // Existing endpoints keep their `{ message, code }` error shape.
+  handler: (_req: Request, res: Response) => res.status(429).json(TOO_MANY),
 };
 
-export const defaultLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 200,                 // v7 uses `limit`
-  standardHeaders: "draft-7", // v7 style headers
-  legacyHeaders: false,
-  keyGenerator: ipv6SafeKey,
-});
-
-// General limiter (no custom key)
-export const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 200,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-});
-
-// Tighter limiter for auth endpoints
-export const authLimiter = rateLimit({
+/** POST /api/auth/login: 20 failed attempts per 15 minutes per IP (successful sign-ins are not counted). */
+export const loginLimiter = rateLimit({
+  ...common,
   windowMs: 15 * 60 * 1000,
   limit: 20,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
+  skipSuccessfulRequests: true,
 });
 
-// Blog comments rate limiter
-export const commentLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 5,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
+/** Signup, forgot-password, reset-password, resend-verification: 10 requests per 15 minutes per IP. */
+export const accountLimiter = rateLimit({
+  ...common,
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+});
+
+/** Writes under /api/properties and /api/payments: 30 per minute per IP. Reads and Daraja callbacks are not limited. */
+export const writeLimiter = rateLimit({
+  ...common,
+  windowMs: 60 * 1000,
+  limit: 30,
+  skip: (req: Request) =>
+    ["GET", "HEAD", "OPTIONS"].includes(req.method) ||
+    // Safaricom's callbacks must always get through (they are token- and STK-Query-checked, T-021).
+    /^\/(mpesa\/callback|lnm-callback)(\/|$)/.test(req.path),
 });

@@ -1,6 +1,7 @@
 //backend/src/controllers/amenity.controller.ts
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 /** GET /api/amenities
  *  Returns all amenities (alphabetical).
@@ -12,7 +13,7 @@ export const listAmenities = async (_req: Request, res: Response) => {
     });
     res.json(items);
   } catch (err) {
-    res.status(500).json({ message: "Failed to load amenities", error: err });
+    serverError(res, "Failed to load amenities", err);
   }
 };
 
@@ -34,6 +35,6 @@ export const createAmenity = async (req: Request, res: Response) => {
     if (err?.code === "P2002") {
       return res.status(409).json({ message: "Amenity already exists" });
     }
-    res.status(500).json({ message: "Failed to create amenity", error: err });
+    serverError(res, "Failed to create amenity", err);
   }
 };

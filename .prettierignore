@@ -1,0 +1,8 @@
+# Prettier is configured but no existing file is reformatted (SC-16).
+**/node_modules
+**/.next
+**/dist
+**/package-lock.json
+backend/uploads
+docs/audit
+CLAUDE.md

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import Sidebar from "@/components/Sidebar";
+import Sidebar, { DashTabs } from "@/components/Sidebar";
+import { hubDisplay, hubText } from "@/components/hub/fonts";
 import type { Role } from "@/types/user";
 import { SocketProvider } from "@/contexts/SocketProvider";
 import DashboardHeader from "@/components/dashboard/DashboardHeader";
@@ -41,7 +42,6 @@ export default function DashboardShellClient({ children }: { children: React.Rea
 
   const [role, setRole] = useState<Role | null>(null);
   const [ready, setReady] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("rk_token") : null;
@@ -69,22 +69,9 @@ export default function DashboardShellClient({ children }: { children: React.Rea
     setReady(true);
   }, [router, pathname]);
 
-  useEffect(() => {
-    setMobileNavOpen(false);
-  }, [pathname]);
-
-  useEffect(() => {
-    if (!mobileNavOpen || typeof document === "undefined") return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [mobileNavOpen]);
-
   if (!ready) {
     return (
-      <div className="min-h-screen bg-brand-gray">
+      <div className="min-h-screen bg-[#F6F8FB]">
         <div className="h-14 border-b bg-white" />
         <div className="mx-auto max-w-7xl p-4 md:p-6">
           <div className="h-6 w-48 rounded bg-white/70" />
@@ -96,7 +83,7 @@ export default function DashboardShellClient({ children }: { children: React.Rea
 
   if (!role) {
     return (
-      <div className="min-h-screen bg-brand-gray flex items-center justify-center text-sm text-gray-600">
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] text-sm text-[#4A5160]">
         Redirecting…
       </div>
     );
@@ -105,29 +92,16 @@ export default function DashboardShellClient({ children }: { children: React.Rea
   return (
     <PermissionsProvider>
       <SocketProvider>
-        <div className="min-h-screen bg-brand-gray md:flex">
-          <Sidebar
-            role={role}
-            mobileOpen={mobileNavOpen}
-            onMobileClose={() => setMobileNavOpen(false)}
-          />
-
-          <div className="min-w-0 flex-1">
-            <div className="sticky top-0 z-30 border-b bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/85">
-              <div className="px-3 py-3 sm:px-4">
-                <DashboardHeader
-                  role={role}
-                  mobileNavOpen={mobileNavOpen}
-                  onOpenMobileNav={() => setMobileNavOpen(true)}
-                  onCloseMobileNav={() => setMobileNavOpen(false)}
-                />
-              </div>
-            </div>
-
-            <main className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-4 md:px-6 md:py-6">
+        {/* W7e (A-65): the approved dashboard shell — sidebar ≥ 1024 px, top bar, bottom tabs below 1024 px. */}
+        <div className={`dash-root min-h-screen lg:flex ${hubDisplay.variable} ${hubText.variable}`}>
+          <Sidebar role={role} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <DashboardHeader role={role} />
+            <main id="main" tabIndex={-1} className="dash-main mx-auto w-full max-w-[1240px] flex-1 px-4 py-5 outline-none lg:px-7 lg:py-7">
               {children}
             </main>
           </div>
+          <DashTabs role={role} />
         </div>
       </SocketProvider>
     </PermissionsProvider>

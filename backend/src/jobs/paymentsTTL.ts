@@ -1,5 +1,6 @@
 import prisma from "../utils/prisma";
 import { PaymentStatus } from "@prisma/client";
+import { releaseFinishedReservations } from "../modules/coupons/coupon.service";
 
 /** Mark PENDING payments older than 30 minutes as EXPIRED */
 export async function expireStalePayments() {
@@ -12,4 +13,5 @@ export async function expireStalePayments() {
     },
     data: { status: PaymentStatus.EXPIRED },
   });
+  await releaseFinishedReservations(); // §16.7
 }

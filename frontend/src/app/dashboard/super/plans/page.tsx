@@ -2,10 +2,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import Guard from "@/components/auth/Guard";
+import RequirePermission from "@/components/super/RequirePermission";
 import { API_BASE } from "@/lib/api";
 
 import { Button } from "@/components/ui/button";
+import { DataTable, EmptyState, PageHeader, StatTile, StatusPill as PillBlock, type Column } from "@/components/dashboard/blocks";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -16,14 +17,6 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,6 +49,7 @@ import {
   Power,
 } from "lucide-react";
 import { toast } from "sonner";
+import { SCOPE_HINT, SCOPE_LABEL, allowanceLines, scopeOf, type PlanScope } from "@/lib/packages";
 
 type Plan = {
   id: string;
@@ -64,6 +58,9 @@ type Plan = {
   durationInDays: number;
   totalListings: number;
   featuredListings: number;
+  scope?: PlanScope | null;
+  stayListings?: number | null;
+  stayFeatured?: number | null;
   isActive: boolean;
   createdAt?: string;
 };
@@ -80,9 +77,6 @@ type Sort = { field: keyof Plan; dir: "asc" | "desc" };
  */
 const PLAN_LIST_ENDPOINT_CANDIDATES = [
   "/plans/admin", // ✅ best: admin list (ALL plans)
-  "/plans?scope=all",
-  "/admin/plans",
-  "/admin/subscriptions/plans",
   "/plans", // fallback: usually ACTIVE only
 ];
 
@@ -149,24 +143,14 @@ function moneyKES(n: number) {
 }
 
 function StatusPill({ isActive }: { isActive: boolean }) {
-  return isActive ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-green-100 text-green-700 px-2 py-0.5 text-xs">
-      <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
-      ACTIVE (Sales On)
-    </span>
-  ) : (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-xs">
-      <span className="h-1.5 w-1.5 rounded-full bg-amber-600" />
-      SUSPENDED (Sales Off)
-    </span>
-  );
+  return isActive ? <PillBlock tone="green">On sale</PillBlock> : <PillBlock tone="amber">Off sale</PillBlock>;
 }
 
 export default function PlansPage() {
   return (
-    <Guard allowed={["SUPER_ADMIN"]}>
+    <RequirePermission anyOf={["MANAGE_PACKAGES"]}>
       <PlansInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -190,6 +174,24 @@ function PlansInner() {
   const [fDuration, setFDuration] = useState<number>(30);
   const [fTotal, setFTotal] = useState<number>(10);
   const [fFeatured, setFFeatured] = useState<number>(0);
+  const [fScope, setFScope] = useState<PlanScope>("RENTAL");
+  const [fStayTotal, setFStayTotal] = useState<number>(0);
+  const [fStayFeatured, setFStayFeatured] = useState<number>(0);
+
+  /** §16.6: choosing a type shows only its fields; the other type's allowances are cleared. */
+  function chooseScope(next: PlanScope) {
+    setFScope(next);
+    if (next === "BNB") {
+      setFTotal(0);
+      setFFeatured(0);
+    } else if (fTotal < 1) setFTotal(1);
+    if (next === "RENTAL") {
+      setFStayTotal(0);
+      setFStayFeatured(0);
+    } else if (fStayTotal < 1) setFStayTotal(1);
+  }
+  const hasRental = fScope !== "BNB";
+  const hasStay = fScope !== "RENTAL";
   const [reason, setReason] = useState("");
 
   useEffect(() => {
@@ -219,6 +221,9 @@ function PlansInner() {
         durationInDays: Number(p.durationInDays || 0),
         totalListings: Number(p.totalListings || 0),
         featuredListings: Number(p.featuredListings || 0),
+        scope: scopeOf(p),
+        stayListings: Number(p.stayListings || 0),
+        stayFeatured: Number(p.stayFeatured || 0),
         isActive: !!p.isActive,
       })) as Plan[];
 
@@ -280,6 +285,9 @@ function PlansInner() {
     setFDuration(30);
     setFTotal(10);
     setFFeatured(0);
+    setFScope("RENTAL");
+    setFStayTotal(0);
+    setFStayFeatured(0);
     setReason("");
     setCreateOpen(true);
   }
@@ -291,6 +299,9 @@ function PlansInner() {
     setFDuration(plan.durationInDays);
     setFTotal(plan.totalListings);
     setFFeatured(plan.featuredListings);
+    setFScope(scopeOf(plan));
+    setFStayTotal(Number(plan.stayListings || 0));
+    setFStayFeatured(Number(plan.stayFeatured || 0));
     setReason("");
     setEditOpen(true);
   }
@@ -298,13 +309,85 @@ function PlansInner() {
   function validateForm() {
     const name = fName.trim();
     if (!name) return "Plan name is required";
-    if (Number(fPrice) < 0) return "Price cannot be negative";
-    if (Number(fDuration) <= 0) return "Duration must be > 0";
-    if (Number(fTotal) < 0) return "Total listings cannot be negative";
-    if (Number(fFeatured) < 0) return "Featured listings cannot be negative";
-    if (Number(fFeatured) > Number(fTotal)) return "Featured listings cannot exceed total listings";
+    if (Number(fPrice) < 1 || !Number.isInteger(Number(fPrice))) return "Price must be a whole number of at least KES 1";
+    if (Number(fDuration) <= 0) return "The duration must be at least 1 day.";
+    if ([fTotal, fFeatured, fStayTotal, fStayFeatured].some((v) => Number(v) < 0)) return "Allowances cannot be negative";
+    if (hasRental && Number(fTotal) < 1) return "This package needs at least 1 rental listing";
+    if (hasStay && Number(fStayTotal) < 1) return "This package needs at least 1 BnB listing";
+    if (hasRental && Number(fFeatured) > Number(fTotal)) return "Rental featured listings cannot exceed rental listings";
+    if (hasStay && Number(fStayFeatured) > Number(fStayTotal)) return "BnB featured listings cannot exceed BnB listings";
     return null;
   }
+
+  function allowancePayload() {
+    return {
+      scope: fScope,
+      totalListings: hasRental ? Number(fTotal) : 0,
+      featuredListings: hasRental ? Number(fFeatured) : 0,
+      stayListings: hasStay ? Number(fStayTotal) : 0,
+      stayFeatured: hasStay ? Number(fStayFeatured) : 0,
+    };
+  }
+
+  const idp = "plan"; // one package dialog is open at a time, so these ids are unique on the page
+  const typeAndAllowanceFields = (
+    <>
+      <div className="md:col-span-2 space-y-1">
+        <Label htmlFor="plan-type">Package type</Label>
+        <select
+          id="plan-type"
+          className="w-full rounded-md border px-3 py-2 text-sm"
+          value={fScope}
+          onChange={(e) => chooseScope(e.target.value as PlanScope)}
+        >
+          {(["RENTAL", "BNB", "MIXED"] as PlanScope[]).map((s) => (
+            <option key={s} value={s}>
+              {SCOPE_LABEL[s]}
+            </option>
+          ))}
+        </select>
+        <p className="text-xs text-muted-foreground">
+          {SCOPE_HINT[fScope]} The type cannot change once someone has bought the package.
+        </p>
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor={`${idp}-price`}>Price (KES) *</Label>
+        <Input id={`${idp}-price`} required type="number" min={1} value={String(fPrice)} onChange={(e) => setFPrice(Number(e.target.value || 0))} />
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor={`${idp}-days`}>Duration (days) *</Label>
+        <Input id={`${idp}-days`} required type="number" min={1} value={String(fDuration)} onChange={(e) => setFDuration(Number(e.target.value || 0))} />
+      </div>
+
+      {hasRental && (
+        <>
+          <div className="space-y-1">
+            <Label htmlFor="plan-rental">Rental listings</Label>
+            <Input id="plan-rental" type="number" min={1} value={String(fTotal)} onChange={(e) => setFTotal(Number(e.target.value || 0))} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="plan-rental-featured">Rental featured listings</Label>
+            <Input id="plan-rental-featured" type="number" min={0} value={String(fFeatured)} onChange={(e) => setFFeatured(Number(e.target.value || 0))} />
+          </div>
+        </>
+      )}
+
+      {hasStay && (
+        <>
+          <div className="space-y-1">
+            <Label htmlFor="plan-stay">BnB listings</Label>
+            <Input id="plan-stay" type="number" min={1} value={String(fStayTotal)} onChange={(e) => setFStayTotal(Number(e.target.value || 0))} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="plan-stay-featured">BnB featured listings</Label>
+            <Input id="plan-stay-featured" type="number" min={0} value={String(fStayFeatured)} onChange={(e) => setFStayFeatured(Number(e.target.value || 0))} />
+          </div>
+        </>
+      )}
+    </>
+  );
 
   /**
    * Create: try admin create endpoint first if you have it; else fallback.
@@ -320,8 +403,7 @@ function PlansInner() {
         name: fName.trim(),
         price: Number(fPrice),
         durationInDays: Number(fDuration),
-        totalListings: Number(fTotal),
-        featuredListings: Number(fFeatured),
+        ...allowancePayload(),
         reason: reason || undefined,
       };
 
@@ -368,8 +450,7 @@ function PlansInner() {
           name: fName.trim(),
           price: Number(fPrice),
           durationInDays: Number(fDuration),
-          totalListings: Number(fTotal),
-          featuredListings: Number(fFeatured),
+          ...allowancePayload(),
           reason: reason || undefined,
         }),
       });
@@ -443,248 +524,209 @@ function PlansInner() {
     }
   }
 
-  const head = (label: string, field: keyof Plan | "actions") => (
-    <TableHead
-      className={field !== "actions" ? "cursor-pointer select-none" : ""}
-      onClick={() => {
-        if (field === "actions") return;
-        setSort((prev) =>
-          prev.field === field
-            ? { field, dir: prev.dir === "asc" ? "desc" : "asc" }
-            : { field, dir: "asc" }
-        );
-      }}
-    >
-      {label}
-    </TableHead>
-  );
+  const planCols: Column<Plan>[] = [
+    {
+      key: "name",
+      header: "Package",
+      cell: (p) => (
+        <span className="block min-w-[160px]">
+          <strong>{p.name}</strong>
+          <span className="block text-xs text-[#5F6673]">{SCOPE_HINT[scopeOf(p)] ?? ""}</span>
+        </span>
+      ),
+    },
+    { key: "price", header: "Price", cell: (p) => <span className="whitespace-nowrap">{moneyKES(p.price)}</span> },
+    { key: "dur", header: "Duration", cell: (p) => <span className="whitespace-nowrap">{p.durationInDays} days</span> },
+    { key: "type", header: "Type", cell: (p) => <PillBlock tone="blue">{SCOPE_LABEL[scopeOf(p)]}</PillBlock> },
+    { key: "allow", header: "Allowances", cell: (p) => <span className="block min-w-[200px] whitespace-normal text-sm">{allowanceLines(p).join(" · ")}</span> },
+    { key: "status", header: "Status", cell: (p) => <StatusPill isActive={p.isActive} /> },
+    {
+      key: "actions",
+      header: "Actions",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (p) => (
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="outline" onClick={() => openEdit(p)} disabled={saving}>
+          <Pencil className="mr-2 h-4 w-4" />
+          Edit
+        </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" disabled={saving} aria-label={`More actions for ${p.name}`}>
+              <MoreHorizontal className="h-4 w-4" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuLabel>Actions</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+
+            {p.isActive ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
+                    <PauseCircle className="mr-2 h-4 w-4" />
+                    Suspend (Sales Off)
+                  </DropdownMenuItem>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Suspend this plan?</AlertDialogTitle>
+                    <AlertDialogDesc>
+                      It will be hidden from new subscribers, but current subscriptions remain valid.
+                    </AlertDialogDesc>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => doSuspend(p)}>Suspend</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
+                    <PlayCircle className="mr-2 h-4 w-4" />
+                    Resume (Sales On)
+                  </DropdownMenuItem>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Resume this plan?</AlertDialogTitle>
+                    <AlertDialogDesc>It will become visible again to new subscribers.</AlertDialogDesc>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => doResume(p)}>Resume</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
+
+            <DropdownMenuSeparator />
+
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <DropdownMenuItem
+                  onSelect={(e) => e.preventDefault()}
+                  className="cursor-pointer text-red-600 focus:text-red-600"
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
+                </DropdownMenuItem>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete this plan?</AlertDialogTitle>
+                  <AlertDialogDesc>
+                    If it has active subscriptions, it cannot be deleted and will be suspended instead.
+                  </AlertDialogDesc>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => doDelete(p)}>Delete</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+
+            <DropdownMenuSeparator />
+
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
+                  <Power className="mr-2 h-4 w-4" />
+                  {p.isActive ? 'Stop selling' : 'Start selling'}
+                </DropdownMenuItem>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>{p.isActive ? 'Stop selling this package?' : 'Start selling this package?'}</AlertDialogTitle>
+                  <AlertDialogDesc>
+                    {p.isActive ? 'A package cannot be taken off sale while listers still hold it.' : 'Listers will be able to buy it on the pricing and billing pages.'}
+                  </AlertDialogDesc>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => doStrictToggle(p)}>{p.isActive ? 'Stop selling' : 'Start selling'}</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      ),
+    },
+  ];
 
   return (
-    <section className="space-y-6">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold">Plans</h1>
-          <div className="text-sm text-muted-foreground">
-            {loading ? "Loading…" : `Showing ${displayed.length} of ${items.length}`}
-          </div>
-          
-          
-        </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Plans"
+        description="The packages listers buy to publish and feature rentals and BnB stays. Prices are set here."
+        actions={
+          <>
+            <Button variant="outline" onClick={load} disabled={loading || saving}>
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden />
+              Refresh
+            </Button>
+            <Button onClick={openCreate} disabled={saving}>
+              <Plus className="mr-2 h-4 w-4" aria-hidden />
+              New plan
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={load} disabled={loading || saving}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Refresh
-          </Button>
-          <Button onClick={openCreate} disabled={saving}>
-            <Plus className="mr-2 h-4 w-4" />
-            New Plan
-          </Button>
-        </div>
-      </div>
+      <section className="grid gap-3 sm:grid-cols-3" aria-label="Plans">
+        <StatTile label="Total plans" value={String(stats.total)} />
+        <StatTile label="On sale" value={String(stats.active)} />
+        <StatTile label="Off sale" value={String(stats.suspended)} />
+      </section>
 
-      {/* Counters */}
-      <div className="grid gap-3 md:grid-cols-3">
-        <div className="rounded-xl border bg-white p-4">
-          <div className="text-xs text-muted-foreground">Total plans</div>
-          <div className="text-2xl font-semibold">{stats.total}</div>
-        </div>
-        <div className="rounded-xl border bg-white p-4">
-          <div className="text-xs text-muted-foreground">Active (Sales On)</div>
-          <div className="text-2xl font-semibold">{stats.active}</div>
-        </div>
-        <div className="rounded-xl border bg-white p-4">
-          <div className="text-xs text-muted-foreground">Suspended (Sales Off)</div>
-          <div className="text-2xl font-semibold">{stats.suspended}</div>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full md:w-[360px]">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search by name, price, duration…"
-            className="pl-9"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-        </div>
-
-        <select
-          className="border rounded-md px-3 py-2 bg-white text-sm"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as any)}
-        >
-          <option value="ALL">All statuses</option>
-          <option value="ACTIVE">Active (Sales On)</option>
-          <option value="SUSPENDED">Suspended (Sales Off)</option>
-        </select>
-      </div>
-
-      {/* Table */}
-      <div className="overflow-x-auto rounded-xl border bg-white">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              {head("Name", "name")}
-              {head("Price", "price")}
-              {head("Duration", "durationInDays")}
-              {head("Listings", "totalListings")}
-              {head("Featured", "featuredListings")}
-              {head("Status", "isActive")}
-              {head("Actions", "actions")}
-            </TableRow>
-          </TableHeader>
-
-          <TableBody>
-            {loading ? (
-              <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                  Loading…
-                </TableCell>
-              </TableRow>
-            ) : displayed.length ? (
-              displayed.map((p) => (
-                <TableRow key={p.id}>
-                  <TableCell className="font-medium">
-                    <div className="flex flex-col">
-                      <span>{p.name}</span>
-                      <span className="text-xs text-muted-foreground">{p.id}</span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">{moneyKES(p.price)}</TableCell>
-                  <TableCell className="whitespace-nowrap">{p.durationInDays} days</TableCell>
-                  <TableCell>{p.totalListings}</TableCell>
-                  <TableCell>{p.featuredListings}</TableCell>
-                  <TableCell>
-                    <StatusPill isActive={p.isActive} />
-                  </TableCell>
-
-                  <TableCell className="text-right">
-                    <div className="flex justify-end gap-2">
-                      <Button size="sm" variant="outline" onClick={() => openEdit(p)} disabled={saving}>
-                        <Pencil className="mr-2 h-4 w-4" />
-                        Edit
-                      </Button>
-
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button size="sm" variant="outline" disabled={saving}>
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-
-                        <DropdownMenuContent align="end" className="w-56">
-                          <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                          <DropdownMenuSeparator />
-
-                          {p.isActive ? (
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
-                                  <PauseCircle className="mr-2 h-4 w-4" />
-                                  Suspend (Sales Off)
-                                </DropdownMenuItem>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent>
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle>Suspend this plan?</AlertDialogTitle>
-                                  <AlertDialogDesc>
-                                    It will be hidden from new subscribers, but current subscriptions remain valid.
-                                  </AlertDialogDesc>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                  <AlertDialogAction onClick={() => doSuspend(p)}>Suspend</AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
-                          ) : (
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
-                                  <PlayCircle className="mr-2 h-4 w-4" />
-                                  Resume (Sales On)
-                                </DropdownMenuItem>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent>
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle>Resume this plan?</AlertDialogTitle>
-                                  <AlertDialogDesc>It will become visible again to new subscribers.</AlertDialogDesc>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                  <AlertDialogAction onClick={() => doResume(p)}>Resume</AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
-                          )}
-
-                          <DropdownMenuSeparator />
-
-                          <AlertDialog>
-                            <AlertDialogTrigger asChild>
-                              <DropdownMenuItem
-                                onSelect={(e) => e.preventDefault()}
-                                className="cursor-pointer text-red-600 focus:text-red-600"
-                              >
-                                <Trash2 className="mr-2 h-4 w-4" />
-                                Delete
-                              </DropdownMenuItem>
-                            </AlertDialogTrigger>
-                            <AlertDialogContent>
-                              <AlertDialogHeader>
-                                <AlertDialogTitle>Delete this plan?</AlertDialogTitle>
-                                <AlertDialogDesc>
-                                  If it has active subscriptions, it cannot be deleted and will be suspended instead.
-                                </AlertDialogDesc>
-                              </AlertDialogHeader>
-                              <AlertDialogFooter>
-                                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={() => doDelete(p)}>Delete</AlertDialogAction>
-                              </AlertDialogFooter>
-                            </AlertDialogContent>
-                          </AlertDialog>
-
-                          <DropdownMenuSeparator />
-
-                          <AlertDialog>
-                            <AlertDialogTrigger asChild>
-                              <DropdownMenuItem onSelect={(e) => e.preventDefault()} className="cursor-pointer">
-                                <Power className="mr-2 h-4 w-4" />
-                                Strict Toggle
-                              </DropdownMenuItem>
-                            </AlertDialogTrigger>
-                            <AlertDialogContent>
-                              <AlertDialogHeader>
-                                <AlertDialogTitle>Strict toggle?</AlertDialogTitle>
-                                <AlertDialogDesc>
-                                  Deactivation is blocked if there are active subscriptions (by design).
-                                </AlertDialogDesc>
-                              </AlertDialogHeader>
-                              <AlertDialogFooter>
-                                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={() => doStrictToggle(p)}>Toggle</AlertDialogAction>
-                              </AlertDialogFooter>
-                            </AlertDialogContent>
-                          </AlertDialog>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                  No plans match your filters.
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
+      <DataTable
+        caption="Plans"
+        rows={displayed}
+        columns={planCols}
+        rowKey={(p) => p.id}
+        loading={loading}
+        toolbarStart={
+          <>
+          <select
+            aria-label="Sort"
+            value={`${String(sort.field)}:${sort.dir}`}
+            onChange={(e) => {
+              const [field, dir] = e.target.value.split(":") as [keyof Plan, "asc" | "desc"];
+              setSort({ field, dir });
+            }}
+            className="h-9 rounded-lg border border-input bg-white px-2 text-sm"
+          >
+            <option value="createdAt:desc">Newest first</option>
+            <option value="name:asc">Name A–Z</option>
+            <option value="price:asc">Lowest price</option>
+            <option value="price:desc">Highest price</option>
+            <option value="durationInDays:asc">Shortest</option>
+            <option value="durationInDays:desc">Longest</option>
+          </select>
+          <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+            <Search className="h-4 w-4 text-[#5F6673]" aria-hidden />
+            <span className="sr-only">Search plans</span>
+            <Input placeholder="Search by name, price or duration" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+          </label>
+          </>
+        }
+        filterLabel="Sale status"
+        filters={[
+          { value: "ALL", label: "All" },
+          { value: "ACTIVE", label: "On sale" },
+          { value: "SUSPENDED", label: "Off sale" },
+        ]}
+        filter={statusFilter}
+        onFilter={(v) => setStatusFilter(v as "ALL" | "ACTIVE" | "SUSPENDED")}
+        empty={<EmptyState title="No plans match your filters" />}
+        footer={<span>{loading ? "Loading…" : `Showing ${displayed.length} of ${items.length}`}</span>}
+      />
 
       {/* Create */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
@@ -696,38 +738,20 @@ function PlansInner() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="md:col-span-2 space-y-1">
-              <Label>Plan name</Label>
-              <Input value={fName} onChange={(e) => setFName(e.target.value)} placeholder="e.g. Starter" />
+              <Label htmlFor="plan-new-name">Package name *</Label>
+              <Input id="plan-new-name" required value={fName} onChange={(e) => setFName(e.target.value)} placeholder="e.g. Starter" />
             </div>
 
-            <div className="space-y-1">
-              <Label>Price (KES)</Label>
-              <Input type="number" value={String(fPrice)} onChange={(e) => setFPrice(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Duration (days)</Label>
-              <Input type="number" value={String(fDuration)} onChange={(e) => setFDuration(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Total listings quota</Label>
-              <Input type="number" value={String(fTotal)} onChange={(e) => setFTotal(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Featured listings quota</Label>
-              <Input type="number" value={String(fFeatured)} onChange={(e) => setFFeatured(Number(e.target.value || 0))} />
-            </div>
+            {typeAndAllowanceFields}
 
             <div className="md:col-span-2 space-y-1">
-              <Label>Reason (optional)</Label>
-              <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Optional admin note" />
+              <Label htmlFor="plan-new-reason">Reason (optional, kept in the audit log)</Label>
+              <Input id="plan-new-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
             </div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={saving}>
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={saving}>
               Cancel
             </Button>
             <Button onClick={doCreate} disabled={saving}>
@@ -747,38 +771,20 @@ function PlansInner() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="md:col-span-2 space-y-1">
-              <Label>Plan name</Label>
-              <Input value={fName} onChange={(e) => setFName(e.target.value)} />
+              <Label htmlFor="plan-edit-name">Package name *</Label>
+              <Input id="plan-edit-name" required value={fName} onChange={(e) => setFName(e.target.value)} />
             </div>
 
-            <div className="space-y-1">
-              <Label>Price (KES)</Label>
-              <Input type="number" value={String(fPrice)} onChange={(e) => setFPrice(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Duration (days)</Label>
-              <Input type="number" value={String(fDuration)} onChange={(e) => setFDuration(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Total listings quota</Label>
-              <Input type="number" value={String(fTotal)} onChange={(e) => setFTotal(Number(e.target.value || 0))} />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Featured listings quota</Label>
-              <Input type="number" value={String(fFeatured)} onChange={(e) => setFFeatured(Number(e.target.value || 0))} />
-            </div>
+            {typeAndAllowanceFields}
 
             <div className="md:col-span-2 space-y-1">
-              <Label>Reason (optional)</Label>
-              <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+              <Label htmlFor="plan-edit-reason">Reason (optional, kept in the audit log)</Label>
+              <Input id="plan-edit-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
             </div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>
+            <Button type="button" variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>
               Cancel
             </Button>
             <Button onClick={doUpdate} disabled={saving || !editing}>

@@ -15,6 +15,7 @@ router.get("/users", requirePermission("EXPORT_DATA"), exportUsers);
 router.get("/listings", requirePermission("EXPORT_DATA"), exportListings);
 router.get("/payments", requirePermission("EXPORT_DATA"), exportPayments);
 router.get("/subscriptions", requirePermission("EXPORT_DATA"), exportSubscriptions);
-router.get("/audit", requirePermission("EXPORT_DATA"), exportAudit);
+// T-030 (R-M20): the audit log export needs the same permission as reading the audit log.
+router.get("/audit", requirePermission("VIEW_SYSTEM_LOGS"), exportAudit);
 
 export default router;

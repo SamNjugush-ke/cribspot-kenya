@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { serverError } from "../lib/http/serverError";
 import prisma from "../utils/prisma";
 import { Role } from "@prisma/client";
 import { Notifications } from "../services/notification.service";
@@ -154,7 +155,7 @@ export const sendBroadcast = async (req: Request, res: Response) => {
       audienceCount: resolved.ids.length,
     });
   } catch (err: any) {
-    res.status(500).json({ message: "Broadcast failed", error: String(err?.message || err) });
+    serverError(res, "Broadcast failed", err);
   }
 };
 
@@ -176,6 +177,6 @@ export const listBroadcastHistory = async (req: Request, res: Response) => {
 
     res.json({ items });
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to load broadcast history", error: String(err?.message || err) });
+    serverError(res, "Failed to load broadcast history", err);
   }
 };

@@ -1,5 +1,10 @@
-import { notFound } from "next/navigation";
+import { dayLabel } from '@/lib/format';
+import type { Metadata } from "next";
+import { notFound, permanentRedirect } from "next/navigation";
+import { absoluteMedia, SITE_URL, summary } from "@/lib/seo";
 import Link from "next/link";
+import { absolutizeUploads, API_SAME_ORIGIN, PUBLIC_API_ORIGIN } from "@/lib/apiOrigin";
+import { breadcrumbList, jsonLdHtml, organizationRef } from "@/lib/structuredData";
 
 type Blog = {
   id: string;
@@ -9,6 +14,10 @@ type Blog = {
   contentHtml?: string | null;
   excerpt?: string | null;
   publishedAt?: string | null;
+  updatedAt?: string | null;
+  seoTitle?: string | null;
+  seoDesc?: string | null;
+  seoKeywords?: string | null;
   authorUser?: { id: string; name: string | null };
   categories?: { category: { id: string; name: string; slug: string } }[];
   tags?: { tag: { id: string; name: string; slug: string } }[];
@@ -45,29 +54,78 @@ async function fetchBlogBySlug(slug: string): Promise<Blog | null> {
 const formatImageUrl = (coverImage?: string | null) => {
   if (!coverImage) return null;
   if (coverImage.startsWith("http://") || coverImage.startsWith("https://")) return coverImage;
-  const host = getRawApiHost();
+  // Local single-origin mode (W1-17): relative, so the browser loads it via the page's origin.
+  const host = API_SAME_ORIGIN ? PUBLIC_API_ORIGIN : getRawApiHost();
   return `${host}${coverImage.startsWith("/") ? "" : "/"}${coverImage}`;
 };
 
 function fmtDate(d?: string | null) {
   if (!d) return "";
   try {
-    return new Date(d).toLocaleDateString();
+    return dayLabel(d);
   } catch {
     return "";
   }
 }
 
+// T-050 (R-M22): the post's own SEO fields, canonical URL (slug when it has one) and share image.
+export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
+  const blog = (await fetchBlogById(params.id)) || (await fetchBlogBySlug(params.id));
+  if (!blog) return { title: "Post not found", robots: { index: false, follow: true } };
+  const path = `/blog/${encodeURIComponent(blog.slug || blog.id)}`;
+  const title = blog.seoTitle?.trim() || blog.title;
+  const description = summary(blog.seoDesc || blog.excerpt || blog.contentHtml) || undefined;
+  const image = absoluteMedia(blog.coverImage);
+  const keywords = (blog.seoKeywords || "").split(",").map((k) => k.trim()).filter(Boolean);
+  return {
+    title,
+    description,
+    ...(keywords.length ? { keywords } : {}),
+    alternates: { canonical: path },
+    openGraph: {
+      type: "article",
+      url: path,
+      title,
+      description,
+      ...(blog.publishedAt ? { publishedTime: blog.publishedAt } : {}),
+      ...(blog.authorUser?.name ? { authors: [blog.authorUser.name] } : {}),
+      ...(image ? { images: [{ url: image, alt: blog.title }] } : {}),
+    },
+    twitter: { card: image ? "summary_large_image" : "summary", title, description, ...(image ? { images: [image] } : {}) },
+  };
+}
+
 export default async function BlogDetailPage({ params }: { params: { id: string } }) {
   const blog = (await fetchBlogById(params.id)) || (await fetchBlogBySlug(params.id));
   if (!blog) notFound();
+  // W4-B6: posts live at their slug; an id URL (old links) is sent there permanently.
+  if (blog.slug && decodeURIComponent(params.id) !== blog.slug) permanentRedirect(`/blog/${encodeURIComponent(blog.slug)}`);
 
   const img = formatImageUrl(blog.coverImage);
   const cats = (blog.categories || []).map((x) => x.category);
   const tags = (blog.tags || []).map((x) => x.tag);
 
+  // W7-3 (T-122): Article and BreadcrumbList for search engines.
+  const url = `${SITE_URL}/blog/${encodeURIComponent(blog.slug || blog.id)}`;
+  const cover = absoluteMedia(blog.coverImage);
+  const article = {
+    "@type": "Article",
+    headline: (blog.seoTitle?.trim() || blog.title).slice(0, 110),
+    description: summary(blog.seoDesc || blog.excerpt || blog.contentHtml) ?? blog.title,
+    url,
+    mainEntityOfPage: url,
+    ...(cover ? { image: cover } : {}),
+    ...(blog.publishedAt ? { datePublished: blog.publishedAt } : {}),
+    ...(blog.updatedAt || blog.publishedAt ? { dateModified: blog.updatedAt || blog.publishedAt } : {}),
+    author: blog.authorUser?.name ? { "@type": "Person", name: blog.authorUser.name } : organizationRef,
+    publisher: organizationRef,
+  };
+  const ld = jsonLdHtml(article, breadcrumbList([{ name: "Home", path: "/" }, { name: "Property advice", path: "/blog" }, { name: blog.title, path: `/blog/${encodeURIComponent(blog.slug || blog.id)}` }]));
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-10">
+      {/* eslint-disable-next-line react/no-danger -- JSON-LD; values are JSON-encoded, "<" escaped */}
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ld }} />
       <header className="mb-8 min-w-0">
         <p className="mb-3 text-sm font-semibold text-[#004AAD]">Property Advice</p>
 
@@ -94,7 +152,7 @@ export default async function BlogDetailPage({ params }: { params: { id: string 
 
           {blog.contentHtml ? (
             <div className="mt-6 prose prose-lg max-w-none overflow-hidden [overflow-wrap:anywhere] [&_*]: [&_*]:[overflow-wrap:anywhere] [&_img]:max-w-full [&_img]:h-auto [&_table]:w-full [&_table]:table-fixed">
-              <div dangerouslySetInnerHTML={{ __html: blog.contentHtml }} />
+              <div dangerouslySetInnerHTML={{ __html: absolutizeUploads(blog.contentHtml) }} />
             </div>
           ) : (
             <p className="mt-6 text-gray-600">No content.</p>
@@ -134,7 +192,7 @@ export default async function BlogDetailPage({ params }: { params: { id: string 
 
           <div className="rounded-2xl bg-[#004AAD] p-5 text-white shadow-sm">
             <div className="text-base font-semibold">Ready to find the right place?</div>
-            <p className="mt-1 text-sm text-white/90">Browse verified listings or post your property and reach renters faster.</p>
+            <p className="mt-1 text-sm text-white/90">Browse verified listings or post your property and reach customers faster.</p>
 
             <div className="mt-4 flex flex-col gap-2">
               <Link href="/properties" className="inline-flex items-center justify-center rounded-xl bg-white px-4 py-2 font-medium text-[#004AAD] hover:opacity-95">

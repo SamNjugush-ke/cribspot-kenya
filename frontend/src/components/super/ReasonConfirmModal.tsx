@@ -54,12 +54,12 @@ export default function ReasonConfirmModal(props: {
             autoFocus
           />
           {requireReason && (
-            <div className="text-xs text-gray-500">Minimum 3 characters.</div>
+            <div className="text-xs text-[#5F6673]">Minimum 3 characters.</div>
           )}
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button

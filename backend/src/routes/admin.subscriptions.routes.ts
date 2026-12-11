@@ -1,5 +1,7 @@
 //src/routes/admin.subscriptions.routes.ts
 import express from "express";
+import { legacyValidate } from "../lib/http/legacyValidate";
+import { AdminExtendBodySchema, AdminGrantBodySchema, AdminResetUsageBodySchema } from "../modules/payments/payments.schemas";
 import { requirePermission } from "../middlewares/requirePermission";
 import {
   adminListSubscriptions,
@@ -21,6 +23,7 @@ router.get(
 router.post(
   "/grant",
   requirePermission("ASSIGN_PACKAGES"),
+  legacyValidate({ body: AdminGrantBodySchema }, { key: "error" }),
   adminGrantSubscription
 );
 
@@ -28,6 +31,7 @@ router.post(
 router.patch(
   "/:id/extend",
   requirePermission("ASSIGN_PACKAGES"),
+  legacyValidate({ body: AdminExtendBodySchema }, { key: "error" }),
   adminExtendSubscription
 );
 
@@ -35,6 +39,7 @@ router.patch(
 router.patch(
   "/:id/reset-usage",
   requirePermission("ASSIGN_PACKAGES"),
+  legacyValidate({ body: AdminResetUsageBodySchema }, { key: "error" }),
   adminResetSubscriptionUsage
 );
 

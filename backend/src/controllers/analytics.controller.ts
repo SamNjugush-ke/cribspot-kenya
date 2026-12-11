@@ -1,6 +1,7 @@
 // backend/src/controllers/analytics.controller.ts
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 /**
  * GET /api/analytics/summary
@@ -59,10 +60,12 @@ export const getAnalyticsSummary = async (req: Request, res: Response) => {
     // Payments
     // -----------------------
     // NOTE: not all schemas store amount as integer; we coerce to number safely.
+    // T-041 (R-M17): money is counted from SUCCESS payments only.
     const [paymentsCount, paymentsSumAgg, paymentsByStatusAgg] = await Promise.all([
       prisma.payment.count(),
       prisma.payment.aggregate({
-        _sum: { amount: true as any },
+        where: { status: "SUCCESS" },
+        _sum: { amount: true },
       }),
       prisma.payment.groupBy({
         by: ["status"],
@@ -73,7 +76,7 @@ export const getAnalyticsSummary = async (req: Request, res: Response) => {
     const paymentsByStatus: Record<string, number> = {};
     for (const p of paymentsByStatusAgg) paymentsByStatus[String(p.status)] = p._count.status;
 
-    const totalAmountKes = Number((paymentsSumAgg as any)?._sum?.amount ?? 0);
+    const totalAmountKes = Number(paymentsSumAgg._sum.amount ?? 0);
 
     // -----------------------
     // Subscriptions
@@ -137,17 +140,32 @@ export const getAnalyticsSummary = async (req: Request, res: Response) => {
         active: usersActive,
         banned: usersBanned,
         roles,
+        // T-041 (R-L14): staff accounts are not "managed users".
+        admins: (roles.ADMIN ?? 0) + (roles.SUPER_ADMIN ?? 0),
+        managed: usersTotal - (roles.ADMIN ?? 0) - (roles.SUPER_ADMIN ?? 0),
+        listers: roles.LISTER ?? 0,
+        renters: roles.RENTER ?? 0,
       },
       listings: {
         total: listingsTotal,
         byStatus: normalizedByStatus,
         featured: featuredCount,
+        published: normalizedByStatus.PUBLISHED,
+        drafts: normalizedByStatus.DRAFT,
+        unpublished: normalizedByStatus.UNPUBLISHED,
+        needsAttention: listingsTotal - normalizedByStatus.PUBLISHED,
       },
       payments: {
+        // SUCCESS payments only (R-M17); `totalAmount` is the same value for the analytics page.
         totalAmountKes,
+        totalAmount: totalAmountKes,
         count: paymentsCount,
+        totalCount: paymentsCount,
+        successCount: paymentsByStatus.SUCCESS ?? 0,
         byStatus: paymentsByStatus,
       },
+      // W6 (OD-6): CribSpot revenue (packages, processing fees) is never mixed with guest funds held for hosts.
+      ...(await revenueAndGuestFunds(totalAmountKes)),
       subscriptions: {
         active: subsActive,
         expired: subsExpired,
@@ -162,20 +180,28 @@ export const getAnalyticsSummary = async (req: Request, res: Response) => {
       },
     });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load analytics summary", error: err });
+    return serverError(res, "Failed to load analytics summary", err);
   }
 };
 
 /**
  * GET /api/analytics/revenue
- * Returns: [{ month: 'YYYY-MM', total: number }]
- * Uses SUCCESS payments only.
+ * Returns: [{ month: 'YYYY-MM', total, packages, fees }] — CribSpot revenue only (W6, OD-6): package payments
+ * (SUCCESS) plus processing fees earned (ledger 4100). Guest funds held for hosts are never included.
  */
 export const getRevenueByMonth = async (_req: Request, res: Response) => {
   try {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
 
+    // W6 (OD-6): processing fees (4100) count as CribSpot revenue; guest funds never do.
+    const feeRows = await prisma.$queryRaw<{ month: string; total: number }[]>`
+      SELECT to_char(date_trunc('month', e."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Nairobi'), 'YYYY-MM') AS month,
+             COALESCE(SUM(e."creditKes" - e."debitKes"), 0)::int AS total
+      FROM "LedgerEntry" e JOIN "LedgerAccount" a ON a."id" = e."accountId"
+      WHERE a."code" = '4100' AND e."createdAt" >= ${start}
+      GROUP BY 1`;
+    const fees = new Map(feeRows.map((r) => [r.month, Number(r.total || 0)]));
     const rows = await prisma.$queryRaw<{ month: string; total: number }[]>`
       SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') as month,
              COALESCE(SUM("amount"), 0)::int as total
@@ -190,16 +216,18 @@ export const getRevenueByMonth = async (_req: Request, res: Response) => {
     const map = new Map<string, number>();
     for (const r of rows) map.set(r.month, Number(r.total || 0));
 
-    const out: { month: string; total: number }[] = [];
+    const out: { month: string; total: number; packages: number; fees: number }[] = [];
     for (let i = 0; i < 12; i++) {
       const d = new Date(start.getFullYear(), start.getMonth() + i, 1);
       const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      out.push({ month: m, total: map.get(m) ?? 0 });
+      const packages = map.get(m) ?? 0;
+      const fee = fees.get(m) ?? 0;
+      out.push({ month: m, total: packages + fee, packages, fees: fee });
     }
 
     return res.json(out);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load revenue", error: err });
+    return serverError(res, "Failed to load revenue", err);
   }
 };
 
@@ -218,7 +246,7 @@ export const getDistributionByCounty = async (_req: Request, res: Response) => {
 
     return res.json(rows);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load distribution", error: err });
+    return serverError(res, "Failed to load distribution", err);
   }
 };
 
@@ -234,6 +262,18 @@ export const getSubscriptionStatus = async (_req: Request, res: Response) => {
     ]);
     return res.json({ active, expired });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to load subscription status", error: err });
+    return serverError(res, "Failed to load subscription status", err);
   }
 };
+
+/** W6 (OD-6): CribSpot revenue apart from guest funds held for hosts (from the ledger, spec §4). */
+async function revenueAndGuestFunds(packagesKes: number) {
+  const { codeTotal } = await import("../modules/ledger/ledger.service");
+  const [fees, held, pending, available, inWithdrawal, refunds, suspense, feePending] = await Promise.all(
+    (["4100", "1100", "2000", "2100", "2200", "2300", "2400", "2500"] as const).map((c) => codeTotal(prisma, c))
+  );
+  return {
+    revenue: { packagesKes, feesKes: fees, totalKes: packagesKes + fees },
+    guestFunds: { heldKes: held, pendingHostKes: pending, availableHostKes: available, inWithdrawalKes: inWithdrawal, refundsPayableKes: refunds, suspenseKes: suspense, feePendingKes: feePending },
+  };
+}

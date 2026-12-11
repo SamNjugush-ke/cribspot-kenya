@@ -1,628 +1,280 @@
-//frontend/src/app/dashboard/lister/page.tsx
 'use client';
-
-import { useEffect, useMemo, useState } from 'react';
+// frontend/src/app/dashboard/lister/page.tsx — lister / host overview (W4-B5; rebuilt to the approved design in
+// W7e, A-65, board DashHost): greeting with what needs the host today, tiles, "Needs your answer" (booking
+// requests, refunds to record) and upcoming check-ins with the payment timing the host chose, the earnings card,
+// allowance meters per type, and the listings table (rentals and stays). Data, unchanged: GET /properties/mine,
+// /me/allowances, /properties/mine/contact-reveals, /host/stays and /host/reservations (BnB only), /wallet (card).
 import Link from 'next/link';
+import { useEffect, useMemo, useState } from 'react';
 import { apiGet } from '@/lib/api';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { getMyAllowances, getMyLeads, type ListerLeads, type MyAllowances } from '@/lib/api/client';
+import { dateLabel, dayLabel, kes, plural } from '@/lib/format';
+import { useBnbEnabled, type HostStay } from '@/lib/hostStays';
+import type { Reservation } from '@/lib/reservations';
+import { todayNairobi } from '@/lib/stays';
+import { useSessionUser } from '@/lib/session';
+import { EarningsCard } from '@/components/host/EarningsCard';
+import { Deadline } from '@/components/reservations/ReservationBits';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
-import {
-  BarChart3,
-  Plus,
-  Sparkles,
-  Clock,
-  AlertTriangle,
-  ShieldCheck,
-  FileText,
-  Megaphone,
-  ArrowRight,
-  Star,
-  Eye,
-} from 'lucide-react';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  LineChart,
-  Line,
-  CartesianGrid,
-} from 'recharts';
+import { DataTable, EmptyState, PageHeader, SectionCard, SectionSkeleton, StatTile, StatusPill, TileSkeleton, type Tone } from '@/components/dashboard/blocks';
+import { ReservationPill, paymentLine } from '@/components/dashboard/ReservationPill';
 
-type Unit = { rent: number };
-type Property = {
-  id: string;
-  title: string;
-  status: 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
-  featured?: boolean;
-  createdAt: string;
-  units: Unit[];
-};
+type Property = { id: string; title: string; status: 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED' | 'ARCHIVED'; featured: boolean; createdAt: string; units?: { rent: number }[] };
+type ListingCounts = { total: number; PUBLISHED: number; DRAFT: number; UNPUBLISHED: number; featured: number };
+type Row = { id: string; href: string; name: string; kind: 'Rental' | 'Stay'; status: string; tone: Tone; price: string; activity: string };
 
-type Usage = {
-  remainingListings: number;
-  remainingFeatured: number;
-  totalListings: number;
-  totalFeatured: number;
-  usedPublished: number;
-  activeCount: number;
-  expiresAtSoonest: string | null;
-};
+const LISTING_TONE: Record<string, Tone> = { PUBLISHED: 'green', DRAFT: 'grey', UNPUBLISHED: 'amber', SUSPENDED: 'red', ARCHIVED: 'grey' };
+const LISTING_WORD: Record<string, string> = { PUBLISHED: 'Live', DRAFT: 'Draft', UNPUBLISHED: 'Unpublished', SUSPENDED: 'Suspended', ARCHIVED: 'Archived' };
 
-function clamp(n: number, min = 0, max = 100) {
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(min, Math.min(max, n));
-}
-
-function pct(used: number, total: number) {
-  if (!total || total <= 0) return 0;
-  return clamp((used / total) * 100);
-}
-
-function fmtMoney(n?: number | null) {
-  if (!Number.isFinite(Number(n))) return '—';
-  return Number(n).toLocaleString();
-}
-
-function fmtDate(d?: string | null) {
-  if (!d) return '—';
-  const t = new Date(d);
-  if (Number.isNaN(t.getTime())) return '—';
-  return t.toLocaleString();
-}
-
-function daysLeft(expiresAt?: string | null) {
-  if (!expiresAt) return null;
-  const ms = new Date(expiresAt).getTime() - Date.now();
-  if (!Number.isFinite(ms)) return null;
-  return Math.ceil(ms / (1000 * 60 * 60 * 24));
-}
-
-function ProgressBar({
-  value,
-  tone = 'brand',
-}: {
-  value: number;
-  tone?: 'brand' | 'warn' | 'danger';
-}) {
-  const p = clamp(value);
-  const bar =
-    tone === 'danger'
-      ? 'bg-red-500'
-      : tone === 'warn'
-      ? 'bg-amber-500'
-      : 'bg-[#004AAD]';
-
+function Meter({ label, used, granted }: { label: string; used: number; granted: number }) {
+  const pct = granted ? Math.min(100, Math.round((used / granted) * 100)) : 0;
   return (
-    <div className="h-2 w-full rounded-full bg-gray-100 overflow-hidden">
-      <div className={`h-2 rounded-full ${bar}`} style={{ width: `${p}%` }} />
+    <div className="flex flex-col gap-1.5">
+      <div className="flex justify-between gap-2 text-sm">
+        <span className="font-semibold">{label}</span>
+        <span className="text-[#5F6673]">
+          {used} of {granted} used
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-[#EEF1F5]" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={granted} aria-valuenow={used}>
+        <div className={`h-full rounded-full ${pct >= 90 ? 'bg-[#D62828]' : 'bg-[#004AAD]'}`} style={{ width: `${pct}%` }} />
+      </div>
     </div>
   );
 }
 
-function StatusPill({ status }: { status: Property['status'] }) {
-  if (status === 'PUBLISHED')
-    return <Badge className="bg-green-100 text-green-700">PUBLISHED</Badge>;
-  if (status === 'DRAFT') return <Badge className="bg-gray-100 text-gray-700">DRAFT</Badge>;
-  return <Badge className="bg-yellow-100 text-yellow-800">UNPUBLISHED</Badge>;
-}
-
 export default function ListerDashboardHome() {
-  const [properties, setProperties] = useState<Property[]>([]);
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [loading, setLoading] = useState(true);
+  const user = useSessionUser();
+  const bnb = useBnbEnabled() === true;
+  const [props, setProps] = useState<Property[] | null>(null);
+  const [counts, setCounts] = useState<ListingCounts | null>(null);
+  const [leads, setLeads] = useState<ListerLeads | null>(null);
+  const [allowances, setAllowances] = useState<MyAllowances | null>(null);
+  const [stays, setStays] = useState<HostStay[] | null>(null);
+  const [res, setRes] = useState<Reservation[] | null>(null);
+  const [filter, setFilter] = useState('all');
 
   useEffect(() => {
-    (async () => {
-      setLoading(true);
-
-      const [resProps, resUsage] = await Promise.all([
-        apiGet<{ items: Property[] }>('/api/properties/mine?limit=100'),
-        apiGet<Usage>('/api/subscriptions/usage'),
-      ]);
-
-      if (resProps.ok && resProps.data?.items) setProperties(resProps.data.items);
-      if (resUsage.ok && resUsage.data) setUsage(resUsage.data);
-
-      setLoading(false);
-    })();
-  }, []);
-
-  // Basic counts
-  const totals = useMemo(() => {
-    const published = properties.filter((p) => p.status === 'PUBLISHED').length;
-    const drafts = properties.filter((p) => p.status === 'DRAFT').length;
-    const unpublished = properties.filter((p) => p.status === 'UNPUBLISHED').length;
-    const featured = properties.filter((p) => p.featured).length;
-
-    const rents = properties
-      .flatMap((p) => p.units?.map((u) => u.rent).filter((r) => Number.isFinite(r)) ?? [])
-      .map(Number);
-
-    const avgRent = rents.length ? Math.round(rents.reduce((a, b) => a + b, 0) / rents.length) : null;
-    const maxRent = rents.length ? Math.max(...rents) : null;
-
-    return { published, drafts, unpublished, featured, avgRent, maxRent };
-  }, [properties]);
-
-  // Subscription insights
-  const sub = useMemo(() => {
-    const expiresIn = daysLeft(usage?.expiresAtSoonest ?? null);
-    const expiringSoon = typeof expiresIn === 'number' && expiresIn <= 7;
-
-    const totalListings = usage?.totalListings ?? 0;
-    const remainingListings = usage?.remainingListings ?? 0;
-    const usedListings = Math.max(0, totalListings - remainingListings);
-
-    const totalFeatured = usage?.totalFeatured ?? 0;
-    const remainingFeatured = usage?.remainingFeatured ?? 0;
-    const usedFeatured = Math.max(0, totalFeatured - remainingFeatured);
-
-    const listingPct = pct(usedListings, totalListings);
-    const featuredPct = pct(usedFeatured, totalFeatured);
-
-    const listingTone: 'brand' | 'warn' | 'danger' =
-      listingPct >= 90 ? 'danger' : listingPct >= 70 ? 'warn' : 'brand';
-    const featuredTone: 'brand' | 'warn' | 'danger' =
-      featuredPct >= 90 ? 'danger' : featuredPct >= 70 ? 'warn' : 'brand';
-
-    return {
-      expiresIn,
-      expiringSoon,
-      usedListings,
-      listingPct,
-      listingTone,
-      usedFeatured,
-      featuredPct,
-      featuredTone,
-    };
-  }, [usage]);
-
-  // Chart data (last 14 days activity)
-  const activitySeries = useMemo(() => {
-    // group created listings per day
-    const map = new Map<string, number>();
-    for (const p of properties) {
-      const d = new Date(p.createdAt);
-      if (Number.isNaN(d.getTime())) continue;
-      const key = d.toLocaleDateString();
-      map.set(key, (map.get(key) || 0) + 1);
-    }
-
-    // Keep recent keys (best-effort, sorted by actual date)
-    const entries = Array.from(map.entries())
-      .map(([k, v]) => ({ day: k, Listings: v }))
-      .sort((a, b) => new Date(a.day).getTime() - new Date(b.day).getTime());
-
-    return entries.slice(-14);
-  }, [properties]);
-
-  // Status breakdown chart
-  const statusBreakdown = useMemo(() => {
-    return [
-      { name: 'Published', value: totals.published },
-      { name: 'Drafts', value: totals.drafts },
-      { name: 'Unpublished', value: totals.unpublished },
-    ];
-  }, [totals]);
-
-  // Action recommendations
-  const nextActions = useMemo(() => {
-    const actions: Array<{
-      title: string;
-      desc: string;
-      href: string;
-      icon: any;
-      tone: 'brand' | 'warn' | 'danger' | 'neutral';
-    }> = [];
-
-    if ((usage?.activeCount ?? 0) <= 0) {
-      actions.push({
-        title: 'Activate a package to start listing',
-        desc: 'You currently have no active subscription packages.',
-        href: '/dashboard/lister/billing',
-        icon: ShieldCheck,
-        tone: 'danger',
-      });
-    } else {
-      if (sub.expiringSoon) {
-        actions.push({
-          title: 'Renew soon to avoid interruptions',
-          desc: `Your soonest package expires in ${sub.expiresIn ?? '—'} day(s).`,
-          href: '/dashboard/lister/billing',
-          icon: Clock,
-          tone: 'warn',
-        });
-      }
-      if ((usage?.remainingListings ?? 0) <= 0) {
-        actions.push({
-          title: 'You’re out of listing quota',
-          desc: 'Extend a package or buy another to continue publishing.',
-          href: '/dashboard/lister/billing',
-          icon: AlertTriangle,
-          tone: 'danger',
-        });
-      } else if (totals.drafts > 0) {
-        actions.push({
-          title: 'Publish your drafts',
-          desc: `You have ${totals.drafts} draft listing(s) ready to go live.`,
-          href: '/dashboard/lister/list',
-          icon: Megaphone,
-          tone: 'brand',
-        });
-      } else if (properties.length === 0) {
-        actions.push({
-          title: 'Create your first listing',
-          desc: 'Start attracting tenants by adding a property now.',
-          href: '/dashboard/lister/list',
-          icon: Plus,
-          tone: 'brand',
-        });
-      }
-    }
-
-    // Always keep one “quality” action
-    actions.push({
-      title: 'Improve listing quality',
-      desc: 'Photos + accurate rent + complete details get more views.',
-      href: '/dashboard/lister/list',
-      icon: Sparkles,
-      tone: 'neutral',
+    apiGet<{ items: Property[]; counts?: ListingCounts }>('/properties/mine', { params: { limit: 50 } }).then((r) => {
+      setProps(r.ok ? r.data?.items ?? [] : []);
+      if (r.ok && r.data?.counts) setCounts(r.data.counts);
     });
+    getMyLeads().then(setLeads);
+    getMyAllowances().then(setAllowances);
+  }, []);
+  useEffect(() => {
+    if (!bnb) return;
+    apiGet<HostStay[]>('/host/stays').then((r) => setStays(r.ok && Array.isArray(r.data) ? r.data : []));
+    apiGet<Reservation[]>('/host/reservations').then((r) => setRes(r.ok && Array.isArray(r.data) ? r.data : []));
+  }, [bnb]);
 
-    return actions.slice(0, 4);
-  }, [properties.length, sub.expiringSoon, sub.expiresIn, totals.drafts, usage, sub]);
+  const today = todayNairobi();
+  const toAnswer = (res ?? []).filter((r) => r.status === 'REQUESTED' || (r.status === 'PAYMENT_SUBMITTED' && !r.payNow?.collectedViaCribSpot));
+  const refundsToRecord = (res ?? []).filter((r) => r.status === 'CANCELLATION_REFUND_PENDING' && !r.cancellation?.reversalReference && !r.payNow?.collectedViaCribSpot);
+  const arrivals = (res ?? []).filter((r) => r.status === 'CONFIRMED' && r.checkIn >= today).sort((a, b) => a.checkIn.localeCompare(b.checkIn)).slice(0, 4);
+  const needs = toAnswer.length + refundsToRecord.length;
+  const firstName = (user?.name || '').split(' ')[0];
 
-  const recent = useMemo(() => {
-    return properties
-      .slice()
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 6);
-  }, [properties]);
+  const meters = useMemo(() => {
+    const sum = (k: 'listings' | 'featured' | 'stayListings' | 'stayFeatured') =>
+      (allowances?.packages ?? []).reduce((a, p) => ({ used: a.used + (p.allowances[k]?.inUse ?? 0), granted: a.granted + (p.allowances[k]?.inUse ?? 0) + (p.allowances[k]?.remaining ?? 0) }), { used: 0, granted: 0 });
+    return [
+      { label: 'Rental listings', ...sum('listings') },
+      { label: 'Featured rentals', ...sum('featured') },
+      ...(bnb ? [{ label: 'BnB stays', ...sum('stayListings') }, { label: 'Featured stays', ...sum('stayFeatured') }] : []),
+    ].filter((m) => m.granted > 0);
+  }, [allowances, bnb]);
+  const soonest = allowances?.packages?.[0];
 
+  const rows: Row[] = useMemo(() => {
+    const since = Date.now() - 30 * 86_400_000;
+    const leadsBy = new Map((leads?.byListing ?? []).map((l) => [l.propertyId, l.total]));
+    const rentals: Row[] = (props ?? []).map((p) => {
+      const min = (p.units ?? []).map((u) => Number(u.rent)).filter((n) => n > 0);
+      return {
+        id: `r-${p.id}`,
+        href: '/dashboard/lister/listings',
+        name: p.title,
+        kind: 'Rental',
+        status: LISTING_WORD[p.status] ?? p.status,
+        tone: LISTING_TONE[p.status] ?? 'grey',
+        price: min.length ? `${kes(Math.min(...min))} a month` : '—',
+        activity: `${leadsBy.get(p.id) ?? 0} contact reveals`,
+      };
+    });
+    const stayRows: Row[] = (stays ?? []).map((s) => ({
+      id: `s-${s.id}`,
+      href: `/dashboard/lister/stays/${s.id}`,
+      name: s.title,
+      kind: 'Stay',
+      status: LISTING_WORD[s.status] ?? s.status,
+      tone: LISTING_TONE[s.status] ?? 'grey',
+      price: `${kes(s.nightlyPriceKes)} a night`,
+      activity: plural((res ?? []).filter((r) => r.listing.id === s.id && new Date(r.createdAt).getTime() >= since).length, 'booking'),
+    }));
+    return filter === 'rentals' ? rentals : filter === 'stays' ? stayRows : [...rentals, ...stayRows];
+  }, [props, stays, res, leads, filter]);
+
+  const loading = props === null;
   return (
-    <section className="p-6 space-y-6">
-      {/* Top hero */}
-      <div className="rounded-2xl border bg-gradient-to-r from-[#004AAD]/10 via-white to-white p-5">
-        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold">Lister Overview</h1>
-            <p className="text-sm text-gray-600">
-              Track your listings, quota, and what to do next — in one place.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Link href="/dashboard/lister/list">
-              <Button className="bg-[#004AAD] hover:bg-[#00398a]">
-                <Plus className="h-4 w-4 mr-2" />
-                Add listing
+    <section>
+      <PageHeader
+        title={firstName ? `Hello, ${firstName}` : 'Your overview'}
+        description={bnb && res ? (needs ? `${plural(needs, 'thing')} need${needs === 1 ? 's' : ''} you today.` : 'Nothing needs you right now.') : 'Your rentals, packages and what to do next.'}
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link href="/dashboard/lister/list">Add a rental</Link>
+            </Button>
+            {bnb ? (
+              <Button asChild>
+                <Link href="/dashboard/lister/stays/new">Add a stay</Link>
               </Button>
-            </Link>
-            <Link href="/dashboard/lister/billing">
-              <Button variant="outline">
-                Manage subscription <ArrowRight className="h-4 w-4 ml-2" />
-              </Button>
-            </Link>
-          </div>
-        </div>
-
-        <Separator className="my-4" />
-
-        {/* Quick KPIs */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <Card className="border-[#004AAD]/10">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-600">Total listings</CardTitle>
-            </CardHeader>
-            <CardContent className="text-2xl font-bold">{properties.length}</CardContent>
-          </Card>
-
-          <Card className="border-[#004AAD]/10">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-600">Published</CardTitle>
-            </CardHeader>
-            <CardContent className="text-2xl font-bold">{totals.published}</CardContent>
-          </Card>
-
-          <Card className="border-[#004AAD]/10">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-600">Drafts</CardTitle>
-            </CardHeader>
-            <CardContent className="text-2xl font-bold">{totals.drafts}</CardContent>
-          </Card>
-
-          <Card className="border-[#004AAD]/10">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-600">Featured</CardTitle>
-            </CardHeader>
-            <CardContent className="text-2xl font-bold">{totals.featured}</CardContent>
-          </Card>
-
-          <Card className="border-[#004AAD]/10">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-600">Avg rent</CardTitle>
-            </CardHeader>
-            <CardContent className="text-2xl font-bold">KES {fmtMoney(totals.avgRent)}</CardContent>
-          </Card>
-        </div>
-      </div>
-
-      {/* Actionable insights */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-start justify-between gap-3">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <BarChart3 className="h-5 w-5 text-[#004AAD]" />
-                Activity & performance
-              </CardTitle>
-              <CardDescription>Listings created over time and status breakdown.</CardDescription>
-            </div>
-            {usage?.activeCount ? (
-              <Badge className={sub.expiringSoon ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-700'}>
-                {sub.expiringSoon ? (
-                  <span className="inline-flex items-center gap-1">
-                    <AlertTriangle className="h-3.5 w-3.5" /> Expiring soon
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Subscription active
-                  </span>
-                )}
-              </Badge>
-            ) : (
-              <Badge className="bg-gray-100 text-gray-700">No subscription</Badge>
-            )}
-          </CardHeader>
-
-          <CardContent className="space-y-4">
-            {/* Quota / usage */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-xl border p-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm text-gray-600">Listing quota</div>
-                  <Badge className="bg-gray-100 text-gray-700">
-                    {usage ? `${usage.remainingListings} left` : '—'}
-                  </Badge>
-                </div>
-                <div className="mt-2 text-sm">
-                  Used: <b>{usage ? sub.usedListings : '—'}</b>{' '}
-                  <span className="text-gray-500">/ {usage ? usage.totalListings : '—'}</span>
-                </div>
-                <div className="mt-2">
-                  <ProgressBar value={usage ? sub.listingPct : 0} tone={usage ? sub.listingTone : 'brand'} />
-                </div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Tip: keep some quota for quick re-posts & upgrades.
-                </div>
-              </div>
-
-              <div className="rounded-xl border p-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm text-gray-600">Featured quota</div>
-                  <Badge className="bg-gray-100 text-gray-700">
-                    {usage ? `${usage.remainingFeatured} left` : '—'}
-                  </Badge>
-                </div>
-                <div className="mt-2 text-sm">
-                  Used: <b>{usage ? sub.usedFeatured : '—'}</b>{' '}
-                  <span className="text-gray-500">/ {usage ? usage.totalFeatured : '—'}</span>
-                </div>
-                <div className="mt-2">
-                  <ProgressBar value={usage ? sub.featuredPct : 0} tone={usage ? sub.featuredTone : 'brand'} />
-                </div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Tip: feature your best-performing units for faster inquiries.
-                </div>
-              </div>
-            </div>
-
-            {/* Charts */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-xl border p-4">
-                <div className="text-sm font-medium text-gray-800">Recent listing activity</div>
-                <div className="mt-2 h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={activitySeries}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="day" hide />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Line type="monotone" dataKey="Listings" stroke="#004AAD" strokeWidth={2} dot={false} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="text-xs text-gray-500">
-                  Shows how consistently you add listings (consistency helps visibility).
-                </div>
-              </div>
-
-              <div className="rounded-xl border p-4">
-                <div className="text-sm font-medium text-gray-800">Status breakdown</div>
-                <div className="mt-2 h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={statusBreakdown}>
-                      <XAxis dataKey="name" />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Bar dataKey="value" fill="#004AAD" radius={[8, 8, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="text-xs text-gray-500">
-                  Goal: keep drafts low and published high for maximum reach.
-                </div>
-              </div>
-            </div>
-
-            {/* Subscription quick note */}
-            <div className="rounded-xl border bg-[#004AAD]/5 p-4">
-              <div className="flex items-start gap-3">
-                <div className="mt-0.5">
-                  <Clock className="h-4 w-4 text-[#004AAD]" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-gray-900">Subscription status</div>
-                  <div className="text-sm text-gray-700">
-                    Active packages: <b>{usage?.activeCount ?? 0}</b> · Soonest expiry:{' '}
-                    <b>{fmtDate(usage?.expiresAtSoonest ?? null)}</b>
-                    {typeof sub.expiresIn === 'number' ? (
-                      <span className="text-gray-500"> ({sub.expiresIn} day(s))</span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="ml-auto">
-                  <Link href="/dashboard/lister/billing">
-                    <Button size="sm" className="bg-[#004AAD] hover:bg-[#00398a]">
-                      Manage
-                    </Button>
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Next actions */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-[#004AAD]" />
-              Next best actions
-            </CardTitle>
-            <CardDescription>Do these to get better results quickly.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {nextActions.map((a, idx) => {
-              const Icon = a.icon;
-              const frame =
-                a.tone === 'danger'
-                  ? 'border-red-200 bg-red-50'
-                  : a.tone === 'warn'
-                  ? 'border-amber-200 bg-amber-50'
-                  : a.tone === 'brand'
-                  ? 'border-[#004AAD]/20 bg-[#004AAD]/5'
-                  : 'border-gray-200 bg-white';
-
-              const iconTone =
-                a.tone === 'danger'
-                  ? 'text-red-600'
-                  : a.tone === 'warn'
-                  ? 'text-amber-600'
-                  : 'text-[#004AAD]';
-
-              return (
-                <Link key={idx} href={a.href} className="block">
-                  <div className={`rounded-xl border p-3 hover:shadow-sm transition ${frame}`}>
-                    <div className="flex items-start gap-3">
-                      <Icon className={`h-4 w-4 mt-0.5 ${iconTone}`} />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-gray-900">{a.title}</div>
-                        <div className="text-xs text-gray-700">{a.desc}</div>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-gray-400 ml-auto mt-0.5" />
-                    </div>
-                  </div>
-                </Link>
-              );
-            })}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Recent listings */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <FileText className="h-5 w-5 text-[#004AAD]" />
-              Recent listings
-            </CardTitle>
-            <CardDescription>Quickly continue where you left off.</CardDescription>
-          </div>
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-            <Link href="/dashboard/lister/list" className="w-full sm:w-auto">
-              <Button size="sm" className="w-full sm:w-auto bg-[#004AAD] hover:bg-[#00398a]">
-                <Plus className="h-4 w-4 mr-2" />
-                Add new
-              </Button>
-            </Link>
-            <Link href="/dashboard/lister/listings" className="w-full sm:w-auto">
-              <Button size="sm" variant="outline" className="w-full sm:w-auto">
-                View all
-              </Button>
-            </Link>
-          </div>
-        </CardHeader>
-
-        <CardContent>
+            ) : null}
+          </>
+        }
+      />
+      <div className="flex flex-col gap-5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {loading ? (
-            <p>Loading…</p>
-          ) : properties.length === 0 ? (
-            <div className="rounded-xl border bg-gray-50 p-4 text-sm text-gray-700">
-              You haven’t added any listings yet. Start by creating your first listing.
-              <div className="mt-3">
-                <Link href="/dashboard/lister/list">
-                  <Button className="bg-[#004AAD] hover:bg-[#00398a]">
-                    <Plus className="h-4 w-4 mr-2" />
-                    Create listing
-                  </Button>
-                </Link>
-              </div>
-            </div>
+            Array.from({ length: 4 }, (_, i) => <TileSkeleton key={i} />)
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {recent.map((p) => (
-                <div key={p.id} className="rounded-xl border p-4 hover:shadow-sm transition">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-gray-900 line-clamp-1">{p.title}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2">
-                        <StatusPill status={p.status} />
-                        {p.featured ? (
-                          <Badge className="bg-yellow-100 text-yellow-800">
-                            <Star className="h-3.5 w-3.5 mr-1" />
-                            Featured
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <div className="mt-2 text-xs text-gray-600">
-                        Added: {new Date(p.createdAt).toLocaleDateString()} · Rent:{' '}
-                        <b>KES {fmtMoney(p.units?.[0]?.rent)}</b>
-                      </div>
-                    </div>
-
-                    <div className="flex w-full sm:w-auto">
-                      <Link href="/dashboard/lister/listings" className="w-full sm:w-auto">
-                        <Button size="sm" variant="outline" className="w-full sm:w-auto">
-                          <Eye className="h-4 w-4 mr-2" />
-                          Manage
-                        </Button>
-                      </Link>
-                    </div>
-                  </div>
-
-                  {/* micro-insight */}
-                  <div className="mt-3 rounded-lg bg-gray-50 p-2 text-xs text-gray-700">
-                    {p.status === 'DRAFT'
-                      ? 'Draft: publish to start receiving inquiries.'
-                      : p.status === 'UNPUBLISHED'
-                      ? 'Unpublished: review details then re-publish.'
-                      : p.featured
-                      ? 'Featured: keep photos + price accurate to maximize leads.'
-                      : 'Published: consider featuring if it’s a top unit.'}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <>
+              <StatTile label="Live rentals" value={counts?.PUBLISHED ?? (props ?? []).filter((p) => p.status === 'PUBLISHED').length} hint={`${counts?.DRAFT ?? 0} drafts, ${counts?.UNPUBLISHED ?? 0} unpublished`} href="/dashboard/lister/listings" />
+              <StatTile label="Contact reveals" value={leads?.total ?? '—'} hint={leads ? `${leads.last30Days} in the last 30 days` : 'People who viewed your phone or email'} href="/dashboard/messages/leads" />
+              {bnb ? <StatTile label="Live stays" value={stays ? stays.filter((s) => s.status === 'PUBLISHED').length : '…'} hint={stays ? `${stays.length} in total` : undefined} href="/dashboard/lister/stays" /> : <StatTile label="Featured rentals" value={counts?.featured ?? 0} href="/dashboard/lister/listings" />}
+              {bnb ? <StatTile label="To answer" value={res ? toAnswer.length : '…'} hint="Booking requests and payments to confirm" href="/dashboard/lister/reservations" /> : <StatTile label="Packages" value={allowances?.packages?.length ?? 0} hint="Running now" href="/dashboard/lister/billing" />}
+            </>
           )}
-        </CardContent>
-      </Card>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.4fr_1fr]">
+          {bnb ? (
+            <SectionCard title="Needs your answer" href="/dashboard/lister/reservations" linkLabel="All reservations" id="host-needs">
+              {!res ? (
+                <SectionSkeleton lines={2} />
+              ) : toAnswer.length || refundsToRecord.length ? (
+                <ul className="flex flex-col">
+                  {toAnswer.map((r) => (
+                    <li key={r.id} className="flex flex-wrap items-center gap-3 border-t border-[#F0F2F5] py-3 first:border-t-0">
+                      <div className="min-w-0 flex-1">
+                        <strong className="block">{r.status === 'REQUESTED' ? 'Booking request' : 'Payment to confirm'}</strong>
+                        <span className="block text-sm text-[#5F6673]">
+                          {r.listing.title}, {dateLabel(r.checkIn)} to {dateLabel(r.checkOut)}, {plural(r.guests, 'guest')}, {kes(r.price.totalKes)}
+                        </span>
+                        <Deadline label="Answer by" at={r.deadlines.hostResponseBy} />
+                        <Deadline label="Confirm the payment by" at={r.deadlines.hostConfirmationBy} />
+                      </div>
+                      <Button size="sm" asChild>
+                        <Link href={`/dashboard/lister/reservations/${r.id}`}>Answer</Link>
+                      </Button>
+                    </li>
+                  ))}
+                  {refundsToRecord.map((r) => (
+                    <li key={r.id} className="flex flex-wrap items-center gap-3 border-t border-[#F0F2F5] py-3 first:border-t-0">
+                      <div className="min-w-0 flex-1">
+                        <strong className="block">Record a refund</strong>
+                        <span className="block text-sm text-[#5F6673]">
+                          {r.listing.title}, {r.code}
+                          {r.cancellation?.refundEntitledKes != null ? `, ${kes(r.cancellation.refundEntitledKes)} owed to the guest` : ''}
+                        </span>
+                      </div>
+                      <Button size="sm" variant="outline" asChild>
+                        <Link href={`/dashboard/lister/reservations/${r.id}`}>Record refund</Link>
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-[#5F6673]">Nothing waiting for you.</p>
+              )}
+              {arrivals.length ? (
+                <>
+                  <h3 className="mt-2 text-sm font-bold text-[#00214F]">Upcoming check-ins</h3>
+                  <ul className="flex flex-col">
+                    {arrivals.map((r) => (
+                      <li key={r.id} className="flex items-center gap-3 border-t border-[#F0F2F5] py-2.5 first:border-t-0">
+                        <span className="grid w-12 flex-none place-items-center rounded-xl bg-[#EAF3FE] py-1 text-center text-[#004AAD]">
+                          <span className="text-xs font-semibold">{dayLabel(`${r.checkIn}T12:00:00Z`).split(' ')[1]}</span>
+                          <strong className="dash-display text-lg leading-none">{Number(r.checkIn.slice(8, 10))}</strong>
+                        </span>
+                        <Link href={`/dashboard/lister/reservations/${r.id}`} className="dash-focus min-w-0 flex-1 rounded">
+                          <strong className="block truncate">{r.listing.title}</strong>
+                          <span className="block text-sm text-[#5F6673]">
+                            {plural(r.guests, 'guest')}, {plural(r.nights, 'night')}
+                          </span>
+                        </Link>
+                        <span className="text-right text-sm font-semibold text-[#004AAD]">{paymentLine(r)}</span>
+                        <ReservationPill r={r} />
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+            </SectionCard>
+          ) : (
+            <SectionCard title="Next steps" id="host-next">
+              <p className="text-sm text-[#5F6673]">Add photos, an accurate rent and complete details: complete listings get more contact reveals.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" asChild>
+                  <Link href="/dashboard/lister/list">Add a rental</Link>
+                </Button>
+                <Button size="sm" variant="outline" asChild>
+                  <Link href="/dashboard/lister/billing">Packages and billing</Link>
+                </Button>
+              </div>
+            </SectionCard>
+          )}
+
+          <div className="flex flex-col gap-5">
+            <EarningsCard />
+            <SectionCard title="Your packages" href="/dashboard/lister/billing" linkLabel="Billing" id="host-packages">
+              {!allowances ? (
+                <SectionSkeleton lines={2} />
+              ) : meters.length ? (
+                <>
+                  {meters.map((m) => (
+                    <Meter key={m.label} label={m.label} used={m.used} granted={m.granted} />
+                  ))}
+                  {soonest ? (
+                    <span className="text-sm text-[#5F6673]">
+                      {soonest.plan.name} ends on {dayLabel(soonest.expiresAt)}.
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <EmptyState title="No package running" text="A package lets you publish and feature listings." action={<Button size="sm" asChild><Link href="/dashboard/lister/billing">See packages</Link></Button>} />
+              )}
+            </SectionCard>
+          </div>
+        </div>
+
+        <section aria-labelledby="host-listings" className="flex flex-col gap-3">
+          <h2 id="host-listings" className="text-base font-bold text-[#00214F]">
+            Your listings
+          </h2>
+          <DataTable
+            caption="Your listings"
+            rows={rows}
+            rowKey={(r) => r.id}
+            loading={loading}
+            filters={bnb ? [{ value: 'all', label: 'All' }, { value: 'rentals', label: 'Rentals' }, { value: 'stays', label: 'Stays' }] : undefined}
+            filter={filter}
+            onFilter={setFilter}
+            searchText={(r) => r.name}
+            searchLabel="Search your listings"
+            pageSize={10}
+            empty={<EmptyState title="No listings yet" text="Add a rental or a stay to start getting enquiries." action={<Button size="sm" asChild><Link href="/dashboard/lister/list">Add a rental</Link></Button>} />}
+            columns={[
+              { key: 'name', header: 'Listing', cell: (r) => <Link href={r.href} className="dash-focus rounded font-semibold hover:text-[#004AAD]">{r.name}</Link> },
+              { key: 'kind', header: 'Type', cell: (r) => r.kind },
+              { key: 'status', header: 'Status', cell: (r) => <StatusPill tone={r.tone}>{r.status}</StatusPill> },
+              { key: 'price', header: 'Price', cell: (r) => <span className="whitespace-nowrap font-semibold">{r.price}</span> },
+              { key: 'activity', header: 'Leads or bookings, 30 days', cell: (r) => r.activity },
+            ]}
+          />
+        </section>
+      </div>
     </section>
   );
 }

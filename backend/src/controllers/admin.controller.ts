@@ -2,15 +2,11 @@
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { Role } from "@prisma/client";
-
-function actorRole(req: Request) {
-  return String((req as any)?.user?.role || "").toUpperCase();
-}
-
-function isPrivileged(role?: string | null) {
-  const r = String(role || "").toUpperCase();
-  return r === "ADMIN" || r === "SUPER_ADMIN";
-}
+import { actorDbRole, canActOnTarget, canAssignRole } from "../modules/admin/adminGuards";
+import { auditLog } from "../utils/audit";
+import { REVOKE_TOKENS } from "../lib/auth/freshUser";
+import { serverError } from "../lib/http/serverError";
+import { pageOf, setTotal } from "../lib/http/paging";
 
 const ADMIN_MANAGEABLE_ROLES: Role[] = [
   Role.LISTER,
@@ -26,15 +22,20 @@ function isValidRole(value: string): value is Role {
 // List users visible to the current actor
 export const getAllUsers = async (req: Request, res: Response) => {
   try {
-    const role = actorRole(req);
+    // T-030: only a super admin (DB role) sees admin and super admin accounts.
+    const role = await actorDbRole(req.user?.id);
 
     const where =
-      role === "ADMIN"
+      role !== Role.SUPER_ADMIN
         ? { role: { in: ADMIN_MANAGEABLE_ROLES } }
         : undefined;
 
-    const users = await prisma.user.findMany({
+    // T-048: bounded; the admin screens filter client-side, so the default page holds 1,000 users.
+    const { take, skip } = pageOf(req, { def: 1000, max: 1000 });
+    const [users, total] = await Promise.all([prisma.user.findMany({
       where,
+      take,
+      skip,
       select: {
         id: true,
         name: true,
@@ -42,14 +43,16 @@ export const getAllUsers = async (req: Request, res: Response) => {
         role: true,
         phone: true,
         isBanned: true,
+        deactivatedAt: true,
         createdAt: true,
       },
       orderBy: { createdAt: "desc" },
-    });
+    }), prisma.user.count({ where })]);
 
+    setTotal(res, total);
     res.json(users);
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch users", error: err });
+    serverError(res, "Failed to fetch users", err);
   }
 };
 
@@ -57,7 +60,6 @@ export const getAllUsers = async (req: Request, res: Response) => {
 export const updateUserRole = async (req: Request, res: Response) => {
   const { id } = req.params;
   const nextRoleRaw = String(req.body?.role || req.body?.newRole || "").toUpperCase();
-  const role = actorRole(req);
 
   try {
     if (!nextRoleRaw) {
@@ -79,23 +81,17 @@ export const updateUserRole = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "User not found" });
     }
 
-    if (role === "ADMIN") {
-      if (isPrivileged(target.role)) {
-        return res.status(403).json({
-          message: "Admins cannot change roles for admins or super admins",
-        });
-      }
-
-      if (!ADMIN_MANAGEABLE_ROLES.includes(nextRole)) {
-        return res.status(403).json({
-          message: "Admins can only assign non-admin roles",
-        });
-      }
-    }
+    // T-030: guards use the actor's DB role, never the token's.
+    const actor = await actorDbRole(req.user?.id);
+    const onTarget = canActOnTarget(actor, target.role);
+    if (!onTarget.ok) return res.status(403).json({ message: onTarget.message });
+    const assign = canAssignRole(actor, nextRole);
+    if (!assign.ok) return res.status(403).json({ message: assign.message });
 
     const updated = await prisma.user.update({
       where: { id },
-      data: { role: nextRole },
+      // T-031: a role change ends the user's sessions (they sign in again with the new role).
+      data: target.role !== nextRole ? { role: nextRole, ...REVOKE_TOKENS } : { role: nextRole },
       select: {
         id: true,
         name: true,
@@ -106,9 +102,13 @@ export const updateUserRole = async (req: Request, res: Response) => {
       },
     });
 
+    if (target.role !== nextRole) {
+      await auditLog(req, { action: "USER_ROLE_CHANGED", targetType: "USER", targetId: id, metadata: { from: target.role, to: nextRole } });
+    }
+
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ message: "Failed to update role", error: err });
+    serverError(res, "Failed to update role", err);
   }
 };
 
@@ -116,7 +116,6 @@ export const updateUserRole = async (req: Request, res: Response) => {
 export const toggleBanUser = async (req: Request, res: Response) => {
   const { id } = req.params;
   const { isBanned } = req.body;
-  const role = actorRole(req);
 
   try {
     const target = await prisma.user.findUnique({
@@ -128,21 +127,21 @@ export const toggleBanUser = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "User not found" });
     }
 
-    if (role === "ADMIN" && isPrivileged(target.role)) {
-      return res.status(403).json({
-        message: "Admins cannot ban admins or super admins",
-      });
-    }
+    // T-030: only a super admin (DB role) may ban or unban an admin or super admin.
+    const guard = canActOnTarget(await actorDbRole(req.user?.id), target.role);
+    if (!guard.ok) return res.status(403).json({ message: guard.message });
 
     await prisma.user.update({
       where: { id },
-      data: { isBanned: !!isBanned },
+      data: isBanned ? { isBanned: true, ...REVOKE_TOKENS } : { isBanned: false }, // T-031
     });
+
+    await auditLog(req, { action: isBanned ? "USER_BANNED" : "USER_UNBANNED", targetType: "USER", targetId: id, metadata: { role: target.role } });
 
     res.json({
       message: `User ${isBanned ? "banned" : "unbanned"} successfully.`,
     });
   } catch (err) {
-    res.status(500).json({ message: "Failed to update user ban status", error: err });
+    serverError(res, "Failed to update user ban status", err);
   }
 };

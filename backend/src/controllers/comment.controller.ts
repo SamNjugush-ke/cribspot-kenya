@@ -1,6 +1,7 @@
 //backend/src/controllers/comment.controller.ts
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 // Add comment or reply
 export const addComment = async (req: Request, res: Response) => {
@@ -34,7 +35,7 @@ export const addComment = async (req: Request, res: Response) => {
 
     return res.status(201).json(comment);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to add comment", error: err });
+    return serverError(res, "Failed to add comment", err);
   }
 };
 
@@ -62,7 +63,7 @@ export const getCommentsByBlog = async (req: Request, res: Response) => {
 
     res.json(comments);
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch comments", error: err });
+    serverError(res, "Failed to fetch comments", err);
   }
 };
 
@@ -84,7 +85,7 @@ export const deleteComment = async (req: Request, res: Response) => {
 
     res.json({ message: "Comment deleted" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to delete comment", error: err });
+    serverError(res, "Failed to delete comment", err);
   }
 };
 
@@ -143,7 +144,7 @@ export const listAllComments = async (req: Request, res: Response) => {
       },
     });
   } catch (err) {
-    res.status(500).json({ message: "Failed to fetch comments", error: err });
+    serverError(res, "Failed to fetch comments", err);
   }
 };
 
@@ -164,7 +165,7 @@ export const updateCommentStatus = async (req: Request, res: Response) => {
 
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ message: "Failed to update comment", error: err });
+    serverError(res, "Failed to update comment", err);
   }
 };
 
@@ -175,7 +176,7 @@ export const deleteCommentModeration = async (req: Request, res: Response) => {
     await prisma.blogComment.delete({ where: { id: commentId } });
     res.json({ message: "Comment deleted" });
   } catch (err) {
-    res.status(500).json({ message: "Failed to delete comment", error: err });
+    serverError(res, "Failed to delete comment", err);
   }
 };
 

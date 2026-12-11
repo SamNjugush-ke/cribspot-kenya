@@ -1,15 +1,15 @@
 // frontend/app/dashboard/super/reports/page.tsx
 "use client";
+import { dateTimeLabel } from '@/lib/format';
+import { usePermissions } from "@/components/super/PermissionsProvider";
 
 import { useEffect, useMemo, useState } from "react";
 import RequirePermission from "@/components/super/RequirePermission";
-import { Card, CardContent } from "@/components/ui/card";
+import { Download, FileText } from "lucide-react";
+import { DataTable, EmptyState, PageHeader, StatusPill, type Column } from "@/components/dashboard/blocks";
+import { roleName } from "@/lib/routes";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { API_BASE } from "@/lib/api";
 
 type ExportKey = "users" | "listings" | "payments" | "subscriptions" | "audit";
@@ -150,6 +150,9 @@ export default function SuperReportsPage() {
 
 function ReportsInner() {
   const [tab, setTab] = useState<ExportKey>("users");
+  // U-26: the audit export needs VIEW_SYSTEM_LOGS (R-M20); without it the tab is not offered.
+  const { role, permissions } = usePermissions();
+  const canAudit = role === "SUPER_ADMIN" || (permissions as string[]).includes("VIEW_SYSTEM_LOGS");
 
   // Common filters
   const [from, setFrom] = useState(""); // YYYY-MM-DD
@@ -177,13 +180,9 @@ function ReportsInner() {
 
   // Always fetch JSON for table preview
   const queryForServer = useMemo(() => {
-    return buildQuery({
-      format: "json",
-      from: from || undefined,
-      to: to || undefined,
-      q: q.trim() || undefined,
-    });
-  }, [from, to, q]);
+    // The dates and search filter the rows on this screen; the export endpoints take only the format.
+    return buildQuery({ format: "json" });
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -294,10 +293,10 @@ function ReportsInner() {
 
   function renderCell(v: any) {
     if (v === null || v === undefined) return <span className="opacity-50">—</span>;
-    if (typeof v === "boolean") return v ? <Badge>Yes</Badge> : <Badge variant="secondary">No</Badge>;
+    if (typeof v === "boolean") return v ? <StatusPill tone="green">Yes</StatusPill> : <StatusPill tone="grey">No</StatusPill>;
     if (typeof v === "number") return v.toLocaleString();
     if (typeof v === "string") {
-      if (/^\d{4}-\d{2}-\d{2}T/.test(v)) return new Date(v).toLocaleString();
+      if (/^\d{4}-\d{2}-\d{2}T/.test(v)) return dateTimeLabel(v);
       return v;
     }
     try {
@@ -324,311 +323,171 @@ function ReportsInner() {
   const jsonLink = useMemo(() => {
     return joinUrl(
       API_BASE,
-      `/admin/exports/${tab}${buildQuery({
-        format: "json",
-        from: from || undefined,
-        to: to || undefined,
-        q: q.trim() || undefined,
-      })}`
+      `/admin/exports/${tab}${buildQuery({ format: "json" })}`
     );
-  }, [tab, from, to, q]);
+  }, [tab]);
+
+  const REPORTS: { key: ExportKey; title: string; text: string }[] = [
+    { key: "users", title: "Users", text: "Every account with its role and status." },
+    { key: "listings", title: "Rental listings", text: "Every rental listing with its status and featured flag." },
+    { key: "payments", title: "Payments", text: "Package payments (CribSpot revenue). Guest money held for hosts is under Finance." },
+    { key: "subscriptions", title: "Packages held", text: "Every package listers hold, with its dates and allowances." },
+    ...(canAudit ? [{ key: "audit" as ExportKey, title: "Audit log", text: "Who did what and when." }] : []),
+  ];
+  const clearFilters = () => {
+    setFrom("");
+    setTo("");
+    setQ("");
+    setUserStatus("ALL");
+    setUserRole("ALL");
+    setListingStatus("ALL");
+    setListingFeatured("ALL");
+    setPaymentStatus("ALL");
+    setPaymentProvider("ALL");
+    setSubState("ALL");
+    setAuditAction("ALL");
+  };
+  const opt = (values: string[]) =>
+    values.map((v) => (
+      <option key={v} value={v}>
+        {v}
+      </option>
+    ));
+  const tableCols: Column<AnyRow>[] = columns.map((c) => ({ key: c, header: c, cell: (r) => <span className="block max-w-[260px] truncate">{renderCell(r?.[c])}</span> }));
+  const current = REPORTS.find((r) => r.key === tab);
 
   return (
     <section className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-bold">Reports</h1>
-          <p className="text-sm text-gray-600">Tabs + live table. Export downloads only what you’re currently seeing.</p>
-        </div>
+      <PageHeader
+        title="Reports"
+        description="Choose a report, filter it, and export exactly what you see. Payments here are package payments (CribSpot revenue); guest money held for hosts is reported under Finance, with its own exports."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => exportVisible("csv")} disabled={loading}>
+              <Download className="mr-2 h-4 w-4" aria-hidden />
+              Export CSV
+            </Button>
+            <Button variant="outline" onClick={() => exportVisible("json")} disabled={loading}>
+              <Download className="mr-2 h-4 w-4" aria-hidden />
+              Export JSON
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex gap-2">
-          <Button className="bg-brand-blue text-white" onClick={() => exportVisible("csv")} disabled={loading}>
-            Export CSV
-          </Button>
-          <Button className="bg-brand-blue text-white" onClick={() => exportVisible("json")} disabled={loading}>
-            Export JSON
-          </Button>
-        </div>
+      <div role="tablist" aria-label="Reports" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        {REPORTS.map((r) => {
+          const on = tab === r.key;
+          return (
+            <button
+              key={r.key}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => setTab(r.key)}
+              className={`dash-focus flex flex-col gap-1 rounded-[18px] border bg-white p-4 text-left transition-colors ${on ? "border-[#004AAD] ring-1 ring-[#004AAD]" : "border-[#E8EBF0] hover:border-[#B9CBE6]"}`}
+            >
+              <span className="flex items-center gap-2 font-bold text-[#00214F]">
+                <FileText className="h-4 w-4 text-[#004AAD]" aria-hidden />
+                {r.title}
+              </span>
+              <span className="text-sm text-[#5F6673]">{r.text}</span>
+              <span className="mt-1 text-xs font-semibold text-[#004AAD]">{on ? "Showing below" : "Show this report"}</span>
+            </button>
+          );
+        })}
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as ExportKey)}>
-        <TabsList className="grid grid-cols-5 w-full">
-          <TabsTrigger value="users">Users</TabsTrigger>
-          <TabsTrigger value="listings">Listings</TabsTrigger>
-          <TabsTrigger value="payments">Payments</TabsTrigger>
-          <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
-          <TabsTrigger value="audit">Audit</TabsTrigger>
-        </TabsList>
-
-        <Card className="shadow-soft mt-4">
-          <CardContent className="p-4 space-y-4">
-            {/* Common filters */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div>
-                <Label>From</Label>
-                <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              </div>
-              <div>
-                <Label>To</Label>
-                <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-              </div>
-              <div className="md:col-span-2">
-                <Label>Keyword</Label>
-                <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="email / id / action / anything…" />
-              </div>
-            </div>
-
-            {/* Tab-specific filters */}
-            <TabsContent value="users" className="m-0">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label>Status</Label>
-                  <select value={userStatus} onChange={(e) => setUserStatus(e.target.value as any)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    <option value="ACTIVE">Active</option>
-                    <option value="INACTIVE">Inactive</option>
+      <div role="tabpanel" aria-label={current?.title ?? "Report"}>
+        <DataTable
+          caption={current?.title ?? "Report"}
+          rows={visibleRows}
+          columns={tableCols}
+          rowKey={(r) => String(r?.id ?? JSON.stringify(r).slice(0, 80))}
+          loading={loading}
+          pageSize={50}
+          toolbarStart={
+            <div className="flex w-full flex-wrap items-center gap-2">
+              <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-[10px] bg-[#F4F6F9] px-3">
+                <span className="sr-only">Keyword</span>
+                <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Email, id, action or any word" className="h-9 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+              </label>
+              <Input type="date" aria-label="From date" className="h-9 w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <Input type="date" aria-label="To date" className="h-9 w-40" value={to} onChange={(e) => setTo(e.target.value)} />
+              {tab === "users" ? (
+                <>
+                  <select aria-label="User status" value={userStatus} onChange={(e) => setUserStatus(e.target.value as "ALL" | "ACTIVE" | "INACTIVE")} className="h-9 rounded-lg border border-input bg-white px-2 text-sm" title="Active means the account is not banned.">
+                    <option value="ALL">All statuses</option>
+                    <option value="ACTIVE">Active (not banned)</option>
+                    <option value="INACTIVE">Banned</option>
                   </select>
-                  <div className="text-xs text-gray-500 mt-1">Mapped to isBanned: Active = not banned.</div>
-                </div>
-
-                <div>
-                  <Label>Role</Label>
-                  <select value={userRole} onChange={(e) => setUserRole(e.target.value)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
+                  <select aria-label="User role" value={userRole} onChange={(e) => setUserRole(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                    <option value="ALL">All roles</option>
                     {userRoles.map((r) => (
                       <option key={r} value={r}>
-                        {r}
+                        {roleName(r)}
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setFrom("");
-                      setTo("");
-                      setQ("");
-                      setUserStatus("ALL");
-                      setUserRole("ALL");
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="listings" className="m-0">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label>Status</Label>
-                  <select value={listingStatus} onChange={(e) => setListingStatus(e.target.value)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    {listingStatuses.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
+                </>
+              ) : null}
+              {tab === "listings" ? (
+                <>
+                  <select aria-label="Listing status" value={listingStatus} onChange={(e) => setListingStatus(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                    <option value="ALL">All statuses</option>
+                    {opt(listingStatuses)}
                   </select>
-                </div>
-
-                <div>
-                  <Label>Featured</Label>
-                  <select value={listingFeatured} onChange={(e) => setListingFeatured(e.target.value as any)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
+                  <select aria-label="Featured listings" value={listingFeatured} onChange={(e) => setListingFeatured(e.target.value as "ALL" | "YES" | "NO")} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                    <option value="ALL">Featured or not</option>
                     <option value="YES">Featured</option>
                     <option value="NO">Not featured</option>
                   </select>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setFrom("");
-                      setTo("");
-                      setQ("");
-                      setListingStatus("ALL");
-                      setListingFeatured("ALL");
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="payments" className="m-0">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label>Status</Label>
-                  <select value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    {paymentStatuses.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
+                </>
+              ) : null}
+              {tab === "payments" ? (
+                <>
+                  <select aria-label="Payment status" value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                    <option value="ALL">All statuses</option>
+                    {opt(paymentStatuses)}
                   </select>
-                </div>
-
-                <div>
-                  <Label>Provider</Label>
-                  <select value={paymentProvider} onChange={(e) => setPaymentProvider(e.target.value)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    {paymentProviders.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
+                  <select aria-label="Payment method" value={paymentProvider} onChange={(e) => setPaymentProvider(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                    <option value="ALL">All methods</option>
+                    {opt(paymentProviders)}
                   </select>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setFrom("");
-                      setTo("");
-                      setQ("");
-                      setPaymentStatus("ALL");
-                      setPaymentProvider("ALL");
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="subscriptions" className="m-0">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label>State</Label>
-                  <select value={subState} onChange={(e) => setSubState(e.target.value as any)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    <option value="ACTIVE">Active</option>
-                    <option value="EXPIRED">Expired</option>
-                  </select>
-                  <div className="text-xs text-gray-500 mt-1">Heuristic using endsAt/endAt/expiresAt.</div>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setFrom("");
-                      setTo("");
-                      setQ("");
-                      setSubState("ALL");
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="audit" className="m-0">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label>Action</Label>
-                  <select value={auditAction} onChange={(e) => setAuditAction(e.target.value)} className="w-full rounded-md border px-3 py-2">
-                    <option value="ALL">All</option>
-                    {auditActions.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setFrom("");
-                      setTo("");
-                      setQ("");
-                      setAuditAction("ALL");
-                    }}
-                  >
-                    Clear filters
-                  </Button>
-                </div>
-              </div>
-            </TabsContent>
-
-            {/* Table */}
-            <div className="rounded-2xl border bg-white overflow-hidden">
-              <div className="flex items-center justify-between gap-2 p-3 border-b">
-                <div className="text-sm">
-                  {loading ? (
-                    <span className="opacity-70">Loading…</span>
-                  ) : err ? (
-                    <span className="text-red-600">{err}</span>
-                  ) : (
-                    <>
-                      Showing <b>{visibleRows.length.toLocaleString()}</b> rows
-                      {rawRows.length !== visibleRows.length ? (
-                        <span className="opacity-70"> (filtered from {rawRows.length.toLocaleString()})</span>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={() => navigator.clipboard.writeText(jsonLink)}>
-                    Copy JSON link
-                  </Button>
-                </div>
-              </div>
-
-              <div className="max-h-[60vh] overflow-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      {columns.map((c) => (
-                        <TableHead key={c} className="whitespace-nowrap">
-                          {c}
-                        </TableHead>
-                      ))}
-                    </TableRow>
-                  </TableHeader>
-
-                  <TableBody>
-                    {!loading && !visibleRows.length ? (
-                      <TableRow>
-                        <TableCell colSpan={columns.length || 1} className="text-center py-8 text-gray-500">
-                          No rows match the current filters.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      visibleRows.slice(0, 500).map((r, idx) => (
-                        <TableRow key={r?.id ?? idx}>
-                          {columns.map((c) => (
-                            <TableCell key={c} className="align-top">
-                              {renderCell(r?.[c])}
-                            </TableCell>
-                          ))}
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-
-              {visibleRows.length > 500 && (
-                <div className="p-3 border-t text-xs text-gray-500">
-                  Table is showing the first 500 rows for performance, but export includes <b>all visible rows</b>.
-                </div>
-              )}
+                </>
+              ) : null}
+              {tab === "subscriptions" ? (
+                <select aria-label="Package state" value={subState} onChange={(e) => setSubState(e.target.value as "ALL" | "ACTIVE" | "EXPIRED")} className="h-9 rounded-lg border border-input bg-white px-2 text-sm" title="Ended means the end date has passed.">
+                  <option value="ALL">Running or ended</option>
+                  <option value="ACTIVE">Running</option>
+                  <option value="EXPIRED">Ended</option>
+                </select>
+              ) : null}
+              {tab === "audit" ? (
+                <select aria-label="Audit action" value={auditAction} onChange={(e) => setAuditAction(e.target.value)} className="h-9 rounded-lg border border-input bg-white px-2 text-sm">
+                  <option value="ALL">All actions</option>
+                  {opt(auditActions)}
+                </select>
+              ) : null}
+              <Button variant="outline" size="sm" onClick={clearFilters}>
+                Clear filters
+              </Button>
             </div>
-          </CardContent>
-        </Card>
-      </Tabs>
+          }
+          empty={<EmptyState title={err ? "This report could not be loaded" : "No rows match the current filters"} text={err || undefined} />}
+          footer={
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <span>
+                Showing <b>{visibleRows.length.toLocaleString("en-KE")}</b> rows
+                {rawRows.length !== visibleRows.length ? <span> (filtered from {rawRows.length.toLocaleString("en-KE")})</span> : null}. Export includes every row shown.
+              </span>
+              <Button variant="outline" size="sm" onClick={() => navigator.clipboard.writeText(jsonLink)}>
+                Copy JSON link
+              </Button>
+            </div>
+          }
+        />
+      </div>
     </section>
   );
 }

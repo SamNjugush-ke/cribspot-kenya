@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
+import { serverError } from "../lib/http/serverError";
 
 // POST /api/favorites/:propertyId
 export const addFavorite = async (req: Request, res: Response) => {
@@ -22,7 +23,7 @@ export const addFavorite = async (req: Request, res: Response) => {
 
     return res.status(201).json(fav);
   } catch (err) {
-    return res.status(500).json({ message: "Failed to add favorite", error: err });
+    return serverError(res, "Failed to add favorite", err);
   }
 };
 
@@ -45,7 +46,7 @@ export const removeFavorite = async (req: Request, res: Response) => {
     await prisma.favorite.delete({ where: { id: existing.id } });
     return res.json({ message: "Removed from favorites" });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to remove favorite", error: err });
+    return serverError(res, "Failed to remove favorite", err);
   }
 };
 
@@ -69,7 +70,7 @@ export const toggleFavorite = async (req: Request, res: Response) => {
     await prisma.favorite.create({ data: { userId, propertyId } });
     return res.status(201).json({ message: "Favorited", favorited: true });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to toggle favorite", error: err });
+    return serverError(res, "Failed to toggle favorite", err);
   }
 };
 
@@ -126,6 +127,6 @@ export const listMyFavorites = async (req: Request, res: Response) => {
       pagination: { page: p, perPage: take, total, totalPages: Math.ceil(total / take) },
     });
   } catch (err) {
-    return res.status(500).json({ message: "Failed to fetch favorites", error: err });
+    return serverError(res, "Failed to fetch favorites", err);
   }
 };

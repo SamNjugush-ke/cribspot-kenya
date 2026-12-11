@@ -206,7 +206,7 @@ export default function ContactPage() {
   }
 
   return (
-    <main className="container py-10">
+    <div className="container py-10">
       <section className="space-y-6">
         <div className="flex flex-wrap items-center gap-2">
           <Badge className="bg-brand-blue text-white">Support</Badge>
@@ -217,7 +217,7 @@ export default function ContactPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <Card className="rounded-2xl lg:col-span-2">
             <CardHeader>
-              <CardTitle>Contact Us</CardTitle>
+              <CardTitle><h1>Help and contact</h1></CardTitle>
               <CardDescription>
                 Have a question, want to report an issue, or need help listing?
                 Send us a message and it will go straight to our team inbox.
@@ -283,12 +283,12 @@ export default function ContactPage() {
                 </div>
 
                 <div>
-                  <Label>Subject category *</Label>
+                  <Label htmlFor="contact-category">Subject category *</Label>
                   <Select
                     value={category}
                     onValueChange={(value) => setCategory(value as ContactCategoryValue)}
                   >
-                    <SelectTrigger className="mt-1 h-11">
+                    <SelectTrigger id="contact-category" className="mt-1 h-11">
                       <SelectValue placeholder="Choose a category" />
                     </SelectTrigger>
                     <SelectContent>
@@ -356,7 +356,7 @@ export default function ContactPage() {
                     ) : (
                       <>
                         <Send className="mr-2 h-4 w-4" />
-                        Send Email
+                        Send message
                       </>
                     )}
                   </Button>
@@ -419,6 +419,6 @@ export default function ContactPage() {
           </Card>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

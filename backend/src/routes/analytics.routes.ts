@@ -18,7 +18,6 @@ router.use(verifyToken, requireAuth);
 // GET /api/analytics/summary
 router.get("/summary", requirePermission("VIEW_ANALYTICS"), getAnalyticsSummary);
 
-router.get("/summary", requirePermission("VIEW_ANALYTICS"), getAnalyticsSummary);
 router.get("/revenue", requirePermission("VIEW_ANALYTICS"), getRevenueByMonth);
 router.get("/distribution/county", requirePermission("VIEW_ANALYTICS"), getDistributionByCounty);
 router.get("/subscriptions/status", requirePermission("VIEW_ANALYTICS"), getSubscriptionStatus);

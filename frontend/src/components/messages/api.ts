@@ -70,8 +70,9 @@ export const MessagesAPI = {
     return pickArray(data) as Thread[];
   },
 
-  async getThread(id: string) {
-    const res = await apiGet(`/messages/threads/${id}`);
+  /** W5 CF-5: the newest page (oldest first) with `hasMore`; `before` (a message id) loads older ones. */
+  async getThread(id: string, before?: string) {
+    const res = await apiGet(`/messages/threads/${id}${before ? `?before=${encodeURIComponent(before)}` : ""}`);
     return unwrap<Thread>(res);
   },
 
@@ -96,17 +97,9 @@ export const MessagesAPI = {
   async validateRecipient(email: string) {
     const qs = new URLSearchParams({ email: email.trim().toLowerCase() });
     const res = await apiGet(`/messages/validate-recipient?${qs.toString()}`);
+    // T-032: the server answers { ok } only (no recipient identity).
     const data = unwrap<any>(res);
-
-    const user = data?.user;
-    if (user && typeof user.id === "string") {
-      return {
-        ok: true as const,
-        user: user as { id: string; email: string; name?: string; role?: string },
-      };
-    }
-
-    return { ok: Boolean(data?.ok), user: undefined };
+    return { ok: Boolean(data?.ok) };
   },
 
   async startDirectByEmail(input: { email: string; subject?: string }) {

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { dateTimeLabel, dayLabel } from "@/lib/format";
 
 import { NotificationsAPI } from "@/components/messages/api";
 import type { NotificationItem } from "@/types/messages";
@@ -9,14 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
-function fmt(iso?: string | null) {
-  if (!iso) return "";
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return String(iso);
-  }
-}
+const fmt = (iso?: string | null) => (iso ? dateTimeLabel(iso) : "");
 
 export default function NotificationsPage() {
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -97,12 +92,17 @@ export default function NotificationsPage() {
         ) : items.length === 0 ? (
           <div className="p-4 text-sm text-gray-600">No notifications.</div>
         ) : (
-          <div className="divide-y">
-            {items.map((n) => (
-              <div key={n.id} className="p-4 flex items-start justify-between gap-4">
+          <div>
+            {/* W7f (A-65): grouped by day (Nairobi), newest first; unread in bold with a "New" pill. */}
+            {items.map((n, i) => (
+              <div key={n.id}>
+              {i === 0 || dayLabel(items[i - 1].createdAt) !== dayLabel(n.createdAt) ? (
+                <h2 className="border-b border-[#E8EBF0] bg-[#F8FAFD] px-4 py-2 text-xs font-bold text-[#00214F]">{dayLabel(n.createdAt)}</h2>
+              ) : null}
+              <div className="flex items-start justify-between gap-4 border-b border-[#F0F2F5] p-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <div className="font-semibold truncate">{n.title}</div>
+                    <div className={`truncate ${n.readAt ? "font-medium" : "font-bold"}`}>{n.title}</div>
                     {!n.readAt && <Badge className="rounded-full">New</Badge>}
                   </div>
 
@@ -125,6 +125,7 @@ export default function NotificationsPage() {
                   </Button>
                 )}
               </div>
+              </div>
             ))}
           </div>
         )}
@@ -143,8 +144,13 @@ export default function NotificationsPage() {
           </div>
 
           <DialogFooter className="mt-4">
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Close
+            {active?.link ? (
+              <Button asChild>
+                <Link href={active.link}>Open</Link>
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              Done
             </Button>
           </DialogFooter>
         </DialogContent>

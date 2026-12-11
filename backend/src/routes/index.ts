@@ -1,5 +1,17 @@
 //backend/src/routes/index.ts
+import { adminRulesRoutes, publicSettingsRoutes } from "../modules/settings/platformRules";
+import { adminFeeRoutes } from "../modules/fees/fees.service";
+import { financeRoutes } from "../modules/finance/finance.routes";
+import { walletRoutes } from "../modules/finance/wallet.routes";
+import newsletterRoutes from "../modules/consent/newsletter.routes";
+import { hostRoutes } from "../modules/stays/host.routes";
+import { reservationRoutes } from "../modules/stays/reservation.routes";
+import { publicStayRoutes } from "../modules/stays/public.routes";
+import { bnbAdminRoutes } from "../modules/stays/admin";
 import { Router } from "express";
+import { healthRoutes } from "../modules/health/health.routes";
+import { analyticsEventRoutes } from "../modules/analytics/events";
+import { myListRoutes } from "../modules/me/myLists";
 
 import users from "./users";
 import accessRoles from "./access.roles";
@@ -10,6 +22,7 @@ import propertyRoutes from "./property.routes";
 import subscriptionPlanRoutes from "./subscriptionPlan.routes";
 import subscriptionRoutes from "./subscription.routes";
 import paymentRoutes from "./payments.routes";
+import meRoutes from "./me.routes";
 import supportRoutes from "./support.routes";
 import contactRoutes from "./contact.routes";
 
@@ -27,6 +40,12 @@ import adminRoutes from "./admin.routes";
 import sendBroadcast from "./admin.broadcasts.routes";
 
 const api = Router();
+// W7-4 (T-123): readiness, metrics and System health — mounted first so no other router shadows them.
+api.use(healthRoutes);
+// W7-5 (T-124): first-party funnel events (consent-gated in the browser) and the admin funnel.
+api.use(analyticsEventRoutes);
+// W7f (A-66): my alerts and saved stays (before the /alerts router).
+api.use(myListRoutes);
 
 // Core / RBAC
 api.use("/users", users);
@@ -45,6 +64,7 @@ api.use("/properties", propertyRoutes);
 api.use("/plans", subscriptionPlanRoutes);
 api.use("/subscriptions", subscriptionRoutes);
 api.use("/payments", paymentRoutes);
+api.use("/me", meRoutes);
 
 // Support / Helpdesk
 api.use("/support", supportRoutes);
@@ -61,6 +81,18 @@ api.use("/agents", agentRoutes);
 api.use("/upload", uploadRoutes);
 api.use("/uploads", uploadRoutes);
 api.use("/alerts", alertRoutes);
+api.use("/newsletter", newsletterRoutes);
+// A-49 BnB Stays (every BnB prefix is behind the FEATURE_BNB guard in createApp)
+// W5b (SC-21): platform rules — public figures and the super admin's "Rules and limits".
+api.use("/settings", publicSettingsRoutes);
+api.use("/admin/platform-rules", adminRulesRoutes);
+api.use("/admin/fee-schedule", adminFeeRoutes); // W6 (spec §7)
+api.use("/admin/finance", financeRoutes); // W6: refunds, withdrawals, ledger
+api.use("/wallet", walletRoutes); // W6: host earnings, payout methods, withdrawals
+api.use("/host", hostRoutes);
+api.use("/reservations", reservationRoutes);
+api.use("/stays", publicStayRoutes);
+api.use("/admin", bnbAdminRoutes); // BnB admin paths only (stays, hosts, reservations, stay-disputes, bnb)
 api.use("/admin", adminRoutes);
 
 // Messaging

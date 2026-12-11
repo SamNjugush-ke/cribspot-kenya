@@ -1,11 +1,14 @@
 'use client';
+import Link from 'next/link';
+import { dateTimeLabel, kes, plural } from '@/lib/format';
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiGet } from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { DataTable, EmptyState, PageHeader, StatTile, StatusPill, TileSkeleton, type Column } from '@/components/dashboard/blocks';
 import CheckoutDialog from '@/components/billing/CheckoutDialog';
+import { PackageGrid } from '@/components/billing/PackageGrid';
+import type { PackagePlan } from '@/lib/packages';
 import {
   Dialog,
   DialogContent,
@@ -14,8 +17,6 @@ import {
   DialogFooter,
   DialogDescription,
 } from '@/components/ui/dialog';
-import { Separator } from '@/components/ui/separator';
-import { AlertTriangle, Clock, Sparkles } from 'lucide-react';
 
 type Plan = {
   id: string;
@@ -24,6 +25,9 @@ type Plan = {
   durationInDays: number;
   totalListings: number;
   featuredListings: number;
+  scope?: 'RENTAL' | 'BNB' | 'MIXED' | null;
+  stayListings?: number | null;
+  stayFeatured?: number | null;
   isActive: boolean;
 };
 
@@ -72,10 +76,11 @@ function unwrapActiveSnapshot(json: any): ActiveSnapshot | null {
 
 function safeDateStr(d?: string | null) {
   if (!d) return '—';
-  const t = new Date(d);
-  if (Number.isNaN(t.getTime())) return '—';
-  return t.toLocaleString();
+  return dateTimeLabel(d); // U-25/U-32: "22 Nov 2026, 11:42", Nairobi time
 }
+
+const PAY_STATUS: Record<string, string> = { SUCCESS: 'Paid', PENDING: 'Waiting for M-PESA', FAILED: 'Failed', EXPIRED: 'Expired' };
+const PAY_TONE: Record<string, 'green' | 'amber' | 'red' | 'grey'> = { SUCCESS: 'green', PENDING: 'amber', FAILED: 'red', EXPIRED: 'grey' };
 
 function daysLeft(expiresAt?: string | null) {
   if (!expiresAt) return null;
@@ -157,7 +162,22 @@ export default function BillingPage() {
     return () => clearInterval(t);
   }, [hasPending]);
 
-  const activeCount = activeSnap?.aggregate?.activeCount ?? activeSubs.length ?? 0;
+  const activeCount = activeSubs.length;
+  const perType = useMemo(
+    () =>
+      activeSubs.reduce(
+        (t, s: any) => ({
+          rental: t.rental + (s.plan?.scope === 'BNB' ? 0 : Number(s.remainingListings ?? 0)),
+          rentalFeatured: t.rentalFeatured + (s.plan?.scope === 'BNB' ? 0 : Number(s.remainingFeatured ?? 0)),
+          stay: t.stay + Number(s.remainingStayListings ?? 0),
+          stayFeatured: t.stayFeatured + Number(s.remainingStayFeatured ?? 0),
+        }),
+        { rental: 0, rentalFeatured: 0, stay: 0, stayFeatured: 0 }
+      ),
+    [activeSubs]
+  );
+  /** U-25: a package can be extended only while it is on sale. */
+  const planOnSale = (planId?: string | null) => plans.find((p) => p.id === planId) ?? null;
   const hasActive = activeCount > 0;
 
   const soonestExpiry = activeSnap?.aggregate?.expiresAtSoonest ?? activeSubs[0]?.expiresAt ?? null;
@@ -171,7 +191,7 @@ export default function BillingPage() {
   }
 
   function openExtendPicker() {
-    const first = activeSubs[0];
+    const first = activeSubs.find((s) => planOnSale(s.planId));
     setExtendSubId(first?.id ?? null);
     setExtendPickerOpen(true);
   }
@@ -182,295 +202,146 @@ export default function BillingPage() {
     const sub = activeSubs.find((s) => s.id === extendSubId);
     if (!sub) return;
 
-    const pl = plans.find((p) => p.id === sub.planId) || sub.plan || null;
+    const pl = planOnSale(sub.planId);
 
     setExtendPickerOpen(false);
     if (pl) openPayForPlan(pl, sub.id);
   }
 
+  const payCols: Column<Payment>[] = [
+    { key: 'pkg', header: 'Package', cell: (p) => <span className="font-semibold">{p.plan?.name ?? '—'}</span> },
+    { key: 'when', header: 'Date', cell: (p) => <span className="whitespace-nowrap">{dateTimeLabel(p.createdAt)}</span> },
+    { key: 'amount', header: 'Amount', cell: (p) => kes(p.amount) },
+    { key: 'receipt', header: 'M-PESA receipt', cell: (p) => p.transactionCode ?? (p.externalRef ? `Ref ${p.externalRef}` : '—') },
+    { key: 'status', header: 'Status', cell: (p) => <StatusPill tone={PAY_TONE[p.status] ?? 'grey'}>{PAY_STATUS[p.status] ?? p.status}</StatusPill> },
+  ];
+  const scrollToPlans = () => document.getElementById('plans-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
   return (
-    <section className="container py-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Billing & Subscription</h1>
-          <p className="text-sm text-gray-600">Manage packages, renewals, and usage quotas.</p>
+    <section className="space-y-5">
+      <PageHeader
+        title="Packages and billing"
+        description="Your packages for publishing and featuring rentals and BnB stays, and your payments to CribSpot. Your earnings from bookings are under Earnings and withdrawals."
+        actions={
+          !hasActive ? (
+            <Button onClick={scrollToPlans}>Get a package</Button>
+          ) : (
+            <Button onClick={openExtendPicker}>Extend a package</Button>
+          )
+        }
+      />
+
+      {loading ? (
+        <div className="grid gap-3 sm:grid-cols-3">
+          {Array.from({ length: 3 }, (_, i) => (
+            <TileSkeleton key={i} />
+          ))}
         </div>
+      ) : !hasActive ? (
+        <EmptyState title="No active package" text="Buy a package below to publish and feature your rentals or BnB stays." action={<Button onClick={scrollToPlans}>View packages</Button>} />
+      ) : (
+        <section className="grid gap-3 sm:grid-cols-3" aria-label="Summary">
+          <StatTile label="Active packages" value={String(activeCount)} hint={`Soonest expiry ${safeDateStr(soonestExpiry)}${typeof dLeft === 'number' ? ` (${dLeft} days)` : ''}`} className={expiringSoon ? 'border-[#E8B04B]' : undefined} />
+          {/* U-25: per type, summed from the running packages below — never a mixed total. */}
+          <StatTile label="Rentals left to publish" value={String(perType.rental)} hint={`Featured rentals left: ${perType.rentalFeatured}`} />
+          <StatTile label="BnB stays left to publish" value={String(perType.stay)} hint={`Featured stays left: ${perType.stayFeatured}`} />
+        </section>
+      )}
 
-        <div className="flex items-center gap-2">
-          {!hasActive ? (
-            <Button
-              className="bg-[#004AAD] hover:bg-[#00398a]"
-              onClick={() => {
-                document.getElementById('plans-grid')?.scrollIntoView({
-                  behavior: 'smooth',
-                  block: 'start',
-                });
-              }}
-            >
-              Get a plan
-            </Button>
-          ) : (
-            <Button className="bg-[#004AAD] hover:bg-[#00398a]" onClick={openExtendPicker}>
-              Extend
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Aggregate summary */}
-      <Card className="border-[#004AAD]/20">
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-[#004AAD]" />
-            Active packages summary
-          </CardTitle>
-
-          {loading ? null : hasActive ? (
-            <Badge className={expiringSoon ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-700'}>
-              {expiringSoon ? (
-                <span className="inline-flex items-center gap-1">
-                  <AlertTriangle className="h-3.5 w-3.5" /> Expiring soon
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="h-3.5 w-3.5" /> Active
-                </span>
-              )}
-            </Badge>
-          ) : (
-            <Badge className="bg-gray-100 text-gray-700">No active plan</Badge>
-          )}
-        </CardHeader>
-
-        <CardContent className="space-y-3">
-          {loading ? (
-            <p className="text-sm text-gray-600">Loading…</p>
-          ) : !hasActive ? (
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-gray-700">No active plan.</p>
-              <Button
-                className="bg-[#004AAD] hover:bg-[#00398a]"
-                onClick={() =>
-                  document.getElementById('plans-grid')?.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'start',
-                  })
-                }
-              >
-                View packages
-              </Button>
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="rounded-xl border bg-white p-4">
-                <div className="text-sm text-gray-600">Active packages</div>
-                <div className="mt-1 text-2xl font-semibold">{activeCount}</div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Soonest expiry: <b>{safeDateStr(soonestExpiry)}</b>
-                  {typeof dLeft === 'number' ? ` (${dLeft} days)` : ''}
-                </div>
-              </div>
-
-              <div className="rounded-xl border bg-white p-4">
-                <div className="text-sm text-gray-600">Listings remaining</div>
-                <div className="mt-1 text-2xl font-semibold">{activeSnap?.aggregate?.remainingListings ?? '—'}</div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Total purchased: <b>{activeSnap?.aggregate?.totalListings ?? '—'}</b>
-                </div>
-              </div>
-
-              <div className="rounded-xl border bg-white p-4">
-                <div className="text-sm text-gray-600">Featured remaining</div>
-                <div className="mt-1 text-2xl font-semibold">{activeSnap?.aggregate?.remainingFeatured ?? '—'}</div>
-                <div className="mt-2 text-xs text-gray-500">
-                  Total purchased: <b>{activeSnap?.aggregate?.totalFeatured ?? '—'}</b>
-                </div>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Active subscriptions list (cards) */}
       {hasActive ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Running packages</h2>
-            <Button variant="outline" onClick={openExtendPicker}>
-              Extend a package
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section aria-labelledby="running" className="space-y-3">
+          <h2 id="running" className="text-base font-bold text-[#00214F]">
+            Running packages
+          </h2>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {activeSubs.map((s) => {
               const plan = s.plan;
               const dl = daysLeft(s.expiresAt);
               const soon = typeof dl === 'number' && dl <= 7;
-
-              const totalL = plan?.totalListings ?? 0;
-              const totalF = plan?.featuredListings ?? 0;
-
-              const usedL = totalL > 0 ? Math.max(0, totalL - (s.remainingListings ?? 0)) : 0;
-              const usedF = totalF > 0 ? Math.max(0, totalF - (s.remainingFeatured ?? 0)) : 0;
-
-              const pctL = totalL > 0 ? (usedL / totalL) * 100 : 0;
-              const pctF = totalF > 0 ? (usedF / totalF) * 100 : 0;
-
+              const st = s as Subscription & { remainingStayListings?: number; remainingStayFeatured?: number };
+              const meters: [string, number, number][] = [
+                ...(plan?.scope !== 'BNB'
+                  ? ([
+                      ['Rental listings', s.remainingListings ?? 0, plan?.totalListings ?? 0],
+                      ['Featured rentals', s.remainingFeatured ?? 0, plan?.featuredListings ?? 0],
+                    ] as [string, number, number][])
+                  : []),
+                ...(plan?.stayListings || st.remainingStayListings
+                  ? ([
+                      ['BnB stays', st.remainingStayListings ?? 0, plan?.stayListings ?? 0],
+                      ['Featured stays', st.remainingStayFeatured ?? 0, plan?.stayFeatured ?? 0],
+                    ] as [string, number, number][])
+                  : []),
+              ];
               return (
-                <Card key={s.id} className={soon ? 'border-amber-200' : ''}>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="flex items-center justify-between gap-3">
-                      <span className="truncate">{plan?.name ?? 'Package'}</span>
-                      <Badge className={soon ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-700'}>
-                        {soon ? `Expiring in ${dl}d` : 'Active'}
-                      </Badge>
-                    </CardTitle>
-                  </CardHeader>
-
-                  <CardContent className="space-y-3">
-                    <div className="text-sm text-gray-700">
-                      Expires: <b>{safeDateStr(s.expiresAt)}</b>
-                    </div>
-
-                    <Separator />
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="text-gray-700">Listings</span>
-                        <span className="text-gray-700">
-                          Remaining: <b>{s.remainingListings}</b>{' '}
-                          {plan?.totalListings ? <span className="text-xs text-gray-500">/ {plan.totalListings}</span> : null}
-                        </span>
+                <article key={s.id} className={`flex flex-col gap-3 rounded-[18px] border bg-white p-4 md:p-5 ${soon ? 'border-[#E8B04B]' : 'border-[#E8EBF0]'}`} aria-labelledby={`pkg-${s.id}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 id={`pkg-${s.id}`} className="truncate font-bold text-[#00214F]">
+                      {plan?.name ?? 'Package'}
+                    </h3>
+                    <StatusPill tone={soon ? 'amber' : 'green'}>{soon ? `Expires in ${plural(dl ?? 0, 'day')}` : 'Active'}</StatusPill>
+                  </div>
+                  <p className="text-sm text-[#5F6673]">
+                    {plan?.scope === 'BNB' ? 'BnB Stays' : plan?.scope === 'MIXED' ? 'Rentals and BnB Stays' : 'Rentals'} · expires {safeDateStr(s.expiresAt)}
+                  </p>
+                  <div className="space-y-2">
+                    {meters.map(([label, left, total]) => (
+                      <div key={label} className="space-y-1">
+                        <div className="flex items-center justify-between text-sm">
+                          <span>{label}</span>
+                          <span>
+                            <b>{left}</b> left{total ? <span className="text-xs text-[#5F6673]"> of {total}</span> : null}
+                          </span>
+                        </div>
+                        <ProgressBar value={total > 0 ? ((total - left) / total) * 100 : 0} />
                       </div>
-                      <ProgressBar value={pctL} />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="text-gray-700">Featured</span>
-                        <span className="text-gray-700">
-                          Remaining: <b>{s.remainingFeatured}</b>{' '}
-                          {plan?.featuredListings ? (
-                            <span className="text-xs text-gray-500">/ {plan.featuredListings}</span>
-                          ) : null}
-                        </span>
-                      </div>
-                      <ProgressBar value={pctF} />
-                    </div>
-
-                    <div className="pt-1 flex gap-2">
-                      <Button
-                        className="bg-[#004AAD] hover:bg-[#00398a]"
-                        onClick={() => {
-                          const pl = plans.find((p) => p.id === s.planId) || s.plan || null;
-                          if (pl) openPayForPlan(pl, s.id); // ✅ extend this exact subscription
-                        }}
-                      >
-                        Extend this package
-                      </Button>
-
-                      <Button variant="outline" onClick={() => (window.location.href = '/dashboard/lister/list')}>
-                        List property
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
+                    ))}
+                  </div>
+                  <div className="mt-auto flex flex-wrap gap-2 pt-1">
+                    {planOnSale(s.planId) ? (
+                      <Button onClick={() => openPayForPlan(planOnSale(s.planId)!, s.id)}>Extend this package</Button>
+                    ) : (
+                      <p className="text-xs text-[#5F6673]">This package is no longer on sale, so it cannot be extended. Buy a current package below.</p>
+                    )}
+                    <Button variant="outline" asChild>
+                      <Link href={plan?.scope === 'BNB' ? '/dashboard/lister/stays/new' : '/dashboard/lister/list'}>{plan?.scope === 'BNB' ? 'Add a stay' : 'Add a rental'}</Link>
+                    </Button>
+                  </div>
+                </article>
               );
             })}
           </div>
-        </div>
+        </section>
       ) : null}
 
-      {/* Plans grid */}
-      <div id="plans-grid" className="space-y-3">
-        <h2 className="text-lg font-semibold">Packages</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {plans.map((pl) => {
-            const alreadyPurchased = activeSubs.some((s) => s.planId === pl.id);
-            const disabled = !pl.isActive || alreadyPurchased;
+      {/* Packages by type (§16.6 UI): Rental | BnB Stays | Mixed. Buying and extending are unchanged. */}
+      <section id="plans-grid" aria-labelledby="plans-h" className="space-y-3">
+        <h2 id="plans-h" className="text-base font-bold text-[#00214F]">
+          Packages
+        </h2>
+        <PackageGrid
+          plans={plans.filter((pl) => pl.isActive) as (Plan & PackagePlan)[]}
+          badge={(pl) => (activeSubs.some((s) => s.planId === pl.id) ? <StatusPill tone="green">Active</StatusPill> : null)}
+          action={(pl) =>
+            activeSubs.some((s) => s.planId === pl.id) ? (
+              <p className="text-sm text-[#5F6673]">
+                You already have this package. Use <b>Extend this package</b> under Running packages.
+              </p>
+            ) : (
+              <Button className="w-full" onClick={() => openPayForPlan(pl, null)}>
+                Buy this package
+              </Button>
+            )
+          }
+        />
+      </section>
 
-            return (
-              <Card key={pl.id} className="flex flex-col">
-                <CardHeader>
-                  <CardTitle className="flex items-center justify-between">
-                    <span>{pl.name}</span>
-                    {!pl.isActive ? <Badge className="bg-gray-100 text-gray-700">Unavailable</Badge> : null}
-                  </CardTitle>
-                </CardHeader>
-
-                <CardContent className="flex-1 flex flex-col gap-2">
-                  <div className="text-3xl font-bold">KES {pl.price}</div>
-                  <div className="text-sm text-gray-700">Duration: {pl.durationInDays} days</div>
-                  <div className="text-sm text-gray-700">Listings: {pl.totalListings}</div>
-                  <div className="text-sm text-gray-700">Featured: {pl.featuredListings}</div>
-
-                  <div className="mt-auto pt-2">
-                    {alreadyPurchased ? (
-                      <Button className="w-full" variant="outline" disabled>
-                        Already purchased (extend above)
-                      </Button>
-                    ) : (
-                      <Button
-                        className="bg-[#004AAD] hover:bg-[#00398a] w-full"
-                        disabled={!pl.isActive}
-                        onClick={() => openPayForPlan(pl, null)} // ✅ buy fresh (no targetSubscriptionId)
-                      >
-                        Buy this package
-                      </Button>
-                    )}
-                  </div>
-
-                  {alreadyPurchased ? (
-                    <p className="text-xs text-gray-500">
-                      You already have this plan active. Use <b>Extend this package</b> in “Running packages”.
-                    </p>
-                  ) : null}
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Payments history */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Payments</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {payments.length === 0 && <p className="text-gray-700">No payments yet.</p>}
-
-          {payments.map((p) => (
-            <div key={p.id} className="flex items-center justify-between border rounded-md px-3 py-2">
-              <div>
-                <div className="font-medium">{p.plan?.name ?? '—'}</div>
-                <div className="text-xs text-gray-600">
-                  {new Date(p.createdAt).toLocaleString()} &middot; Ref: {p.externalRef || '-'}
-                  {p.transactionCode ? ` · Receipt: ${p.transactionCode}` : ''}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <span>KES {p.amount}</span>
-                <Badge
-                  className={
-                    p.status === 'SUCCESS'
-                      ? 'bg-green-100 text-green-700'
-                      : p.status === 'PENDING'
-                      ? 'bg-yellow-100 text-yellow-800'
-                      : p.status === 'FAILED'
-                      ? 'bg-red-100 text-red-700'
-                      : 'bg-gray-100 text-gray-700'
-                  }
-                >
-                  {p.status}
-                </Badge>
-              </div>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+      <section aria-labelledby="pay-h" className="space-y-3">
+        <h2 id="pay-h" className="text-base font-bold text-[#00214F]">
+          Payments
+        </h2>
+        <DataTable caption="Your payments to CribSpot" rows={payments} columns={payCols} rowKey={(p) => p.id} pageSize={10} loading={loading} empty={<EmptyState title="No payments yet" />} />
+      </section>
 
       {/* Extend picker */}
       <Dialog open={extendPickerOpen} onOpenChange={setExtendPickerOpen}>
@@ -483,7 +354,7 @@ export default function BillingPage() {
           </DialogHeader>
 
           <div className="space-y-2">
-            {activeSubs.map((s) => (
+            {activeSubs.filter((s) => planOnSale(s.planId)).map((s) => (
               <button
                 key={s.id}
                 type="button"
@@ -493,16 +364,16 @@ export default function BillingPage() {
                 }`}
               >
                 <div className="font-medium">{s.plan?.name ?? 'Package'}</div>
-                <div className="text-xs text-gray-600">Expires: {safeDateStr(s.expiresAt)}</div>
+                <div className="text-xs text-[#5F6673]">Expires: {safeDateStr(s.expiresAt)}</div>
               </button>
             ))}
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setExtendPickerOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setExtendPickerOpen(false)}>
               Cancel
             </Button>
-            <Button className="bg-[#004AAD] hover:bg-[#00398a]" onClick={confirmExtend} disabled={!extendSubId}>
+            <Button onClick={confirmExtend} disabled={!extendSubId}>
               Continue to payment
             </Button>
           </DialogFooter>

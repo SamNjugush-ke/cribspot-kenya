@@ -4,6 +4,7 @@ import prisma from "../utils/prisma";
 import { requirePermission } from "../middlewares/requirePermission";
 import { verifyToken } from "../middlewares/verifyToken";
 import { requireAuth } from "../middlewares/requireAuth";
+import { logError } from "../lib/http/serverError";
 
 const router = Router();
 
@@ -68,7 +69,7 @@ router.get("/", requirePermission("VIEW_SYSTEM_LOGS"), async (req, res) => {
 
     return res.json({ items, meta: { total, take, skip } });
   } catch (err) {
-    console.error("audit list error", err);
+    logError("audit list error", err);
     return res.status(500).json({ error: "Failed to fetch audit logs" });
   }
 });

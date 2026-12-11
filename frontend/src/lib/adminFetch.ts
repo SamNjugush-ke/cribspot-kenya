@@ -1,4 +1,5 @@
 // frontend/src/lib/adminFetch.ts
+import { absolutizeUploads } from "@/lib/apiOrigin";
 import { API_BASE } from "@/lib/api";
 
 type Json = Record<string, any>;
@@ -55,7 +56,7 @@ export async function adminFetch<T = any>(
   });
 
   const text = await res.text();
-  const data = text ? safeJson(text) : null;
+  const data = text ? absolutizeUploads(safeJson(text)) : null; // T-022b
 
   if (!res.ok) {
     const msg =

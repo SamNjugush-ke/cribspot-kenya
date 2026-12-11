@@ -1,4 +1,6 @@
+import { dayLabel } from '@/lib/format';
 import Link from "next/link";
+import { API_SAME_ORIGIN, PUBLIC_API_ORIGIN } from "@/lib/apiOrigin";
 
 type Blog = {
   id: string;
@@ -40,18 +42,26 @@ async function fetchBlogs(): Promise<Blog[]> {
 const formatImageUrl = (coverImage?: string | null) => {
   if (!coverImage) return null;
   if (coverImage.startsWith("http://") || coverImage.startsWith("https://")) return coverImage;
-  const host = getRawApiHost();
+  // Local single-origin mode (W1-17): relative, so the browser loads it via the page's origin.
+  const host = API_SAME_ORIGIN ? PUBLIC_API_ORIGIN : getRawApiHost();
   return `${host}${coverImage.startsWith("/") ? "" : "/"}${coverImage}`;
 };
 
 function fmtDate(d?: string | null) {
   if (!d) return "";
   try {
-    return new Date(d).toLocaleDateString();
+    return dayLabel(d);
   } catch {
     return "";
   }
 }
+
+export const metadata = {
+  title: "Property advice and news",
+  description: "Guides and news for customers, landlords, hosts and agents in Kenya.",
+  alternates: { canonical: "/blog" },
+  openGraph: { url: "/blog" },
+};
 
 export default async function BlogIndexPage() {
   const blogs = await fetchBlogs();
@@ -70,7 +80,7 @@ export default async function BlogIndexPage() {
       <div className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {blogs.map((b) => {
           const img = formatImageUrl(b.coverImage);
-          const href = `/blog/${b.id || b.slug}`;
+          const href = `/blog/${encodeURIComponent(b.slug || b.id)}`;
 
           return (
             <Link

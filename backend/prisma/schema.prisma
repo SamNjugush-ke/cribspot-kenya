@@ -16,6 +16,10 @@ model User {
   emailVerifiedAt         DateTime?
   role                    Role                      @default(LISTER)
   isBanned                Boolean                   @default(false)
+  /// Incremented on password reset, role change and ban; JWTs carry it as `tv` (T-031). Missing `tv` = 0.
+  tokenVersion            Int                       @default(0)
+  /// D-39 (A-43): set when the user deactivates their account; blocks sign-in until an admin reactivates.
+  deactivatedAt           DateTime?
   createdAt               DateTime                  @default(now())
   updatedAt               DateTime                  @updatedAt
   phone                   String?                   @unique
@@ -27,6 +31,9 @@ model User {
   comments                BlogComment[]
   ConversationParticipant ConversationParticipant[]
   favorites               Favorite[]
+  stayFavorites           StayFavorite[]
+  contactReveals          ContactReveal[]
+  allowanceAllocations    AllowanceAllocation[]
   messagesReceived        Message[]                 @relation("ReceivedMessages")
   messagesSent            Message[]                 @relation("SentMessages")
   payments                Payment[]
@@ -41,6 +48,19 @@ model User {
   passwordResetTokens     PasswordResetToken[]
 
   notifications Notification[]
+  couponsCreated    Coupon[]           @relation("CouponsCreated")
+  /// A-49 (§17.8): host suspension — set = suspended; hostSuspendedUntil null = permanent.
+  hostSuspendedAt       DateTime?
+  hostSuspendedUntil    DateTime?
+  hostSuspensionReason  String?
+  /// A-49 (§17.7, D-22): set by the timers job when host-side cancellations reach the review threshold; cleared by an admin.
+  hostReviewFlaggedAt   DateTime?
+  stayListings          StayListing[]
+  hostPaymentMethods    HostPaymentMethod[]
+  guestReservations     Reservation[]        @relation("GuestReservations")
+  hostReservations      Reservation[]        @relation("HostReservations")
+  notificationOutbox    NotificationOutbox[]
+  couponRedemptions CouponRedemption[] @relation("CouponRedemptions")
 }
 
 model EmailVerificationToken {
@@ -80,6 +100,9 @@ model Property {
   featured      Boolean           @default(false)
   status        ListingStatus     @default(DRAFT)
   consumedSlot  Boolean           @default(false)
+  /// Set on every publish (T-035); orders expiry handling (oldest-published first, Q-7).
+  publishedAt   DateTime?
+  archivedAt    DateTime?
   listerId      String
   featuredUntil DateTime?
   area          String?
@@ -89,9 +112,19 @@ model Property {
   favorites     Favorite[]
   images        Image[]
   boosts        ListingBoost[]
+  contactReveals ContactReveal[]
+  allocations   AllowanceAllocation[]
+  conversations Conversation[]
   lister        User              @relation(fields: [listerId], references: [id])
   amenities     PropertyAmenity[]
   units         Unit[]
+
+  /// T-048 (R-M9): indexes for the real query patterns
+  @@index([status, createdAt])
+  @@index([status, publishedAt])
+  @@index([listerId, status])
+  @@index([county, status])
+  @@index([featured, status])
 }
 
 model Unit {
@@ -106,6 +139,11 @@ model Unit {
   type       String
   propertyId String
   property   Property @relation(fields: [propertyId], references: [id])
+
+  /// T-048 (R-M9): indexes for the real query patterns
+  @@index([propertyId])
+  @@index([rent])
+  @@index([bedrooms])
 }
 
 model Image {
@@ -113,6 +151,9 @@ model Image {
   url        String
   propertyId String
   property   Property @relation(fields: [propertyId], references: [id])
+
+  /// T-048 (R-M9): indexes for the real query patterns
+  @@index([propertyId])
 }
 
 model Favorite {
@@ -123,6 +164,9 @@ model Favorite {
   user       User     @relation(fields: [userId], references: [id])
 
   @@unique([userId, propertyId])
+
+  /// T-048 (R-M9): indexes for the real query patterns
+  @@index([propertyId])
 }
 
 model Message {
@@ -151,6 +195,44 @@ model Alert {
   propertyType String?
   userId       String?
   user         User?    @relation(fields: [userId], references: [id])
+  /// D-34 (T-044): double opt-in. Only confirmed, not unsubscribed alerts are emailed.
+  confirmTokenHash String?   @unique
+  confirmExpiresAt DateTime?
+  confirmedAt      DateTime?
+  unsubscribeToken String?   @unique
+  unsubscribedAt   DateTime?
+}
+
+/// T-053 (R-M5): failed sign-ins per account key (SHA-256 of the lower-cased email; no address stored),
+/// for every email — known or not — so the lockout reveals nothing about which accounts exist.
+model LoginThrottle {
+  key         String    @id
+  failures    Int       @default(0)
+  windowStart DateTime  @default(now())
+  lockedUntil DateTime?
+  updatedAt   DateTime  @updatedAt
+}
+
+/// D-34 (T-044): newsletter with double opt-in and one-click unsubscribe.
+model NewsletterSubscriber {
+  id               String                 @id @default(cuid())
+  email            String                 @unique
+  status           NewsletterStatus       @default(PENDING)
+  confirmTokenHash String?                @unique
+  confirmExpiresAt DateTime?
+  unsubscribeToken String                 @unique
+  confirmedAt      DateTime?
+  unsubscribedAt   DateTime?
+  /// W5 CF-2: interest tags, e.g. "for-sale" (people who asked to hear when homes for sale arrive).
+  interests        String[]               @default([])
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+}
+
+enum NewsletterStatus {
+  PENDING
+  CONFIRMED
+  UNSUBSCRIBED
 }
 
 model Conversation {
@@ -158,10 +240,21 @@ model Conversation {
   type         ConversationType          @default(DIRECT)
   subject      String?
   propertyId   String?
+  /// D-36 (T-049): FK added NOT VALID in SQL (new rows checked; validate after a production orphan check, P-04).
+  property     Property?                 @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  /// A-49: a conversation about a stay listing (reservation link added in migration B).
+  stayListingId String?
+  stayListing   StayListing?             @relation(fields: [stayListingId], references: [id], onDelete: SetNull)
+  reservationId String?
+  reservation   Reservation?             @relation(fields: [reservationId], references: [id], onDelete: SetNull)
   createdAt    DateTime                  @default(now())
   updatedAt    DateTime                  @updatedAt
   participants ConversationParticipant[]
   messages     Message[]
+
+  @@index([propertyId])
+  @@index([stayListingId])
+  @@index([reservationId])
 }
 
 model ConversationParticipant {
@@ -183,6 +276,8 @@ model Blog {
   coverImage      String?
   published       Boolean        @default(false)
   publishedAt     DateTime?
+  /// D-35 (T-045): soft delete. A post in Trash is unpublished and hidden from the public.
+  deletedAt       DateTime?
   authorId        String
   canonicalUrl    String?
   contentFormat   ContentFormat  @default(TIPTAP)
@@ -208,6 +303,7 @@ model Blog {
   @@index([published, publishedAt])
   @@index([createdAt])
   @@index([updatedAt])
+  @@index([deletedAt])
 }
 
 model BlogComment {
@@ -282,6 +378,10 @@ model SubscriptionPlan {
   durationInDays   Int
   totalListings    Int
   featuredListings Int
+  /// T-035 (§16.6, A-32): RENTAL, BNB or MIXED. totalListings/featuredListings are the rental allowances.
+  scope            PlanScope      @default(RENTAL)
+  stayListings     Int            @default(0)
+  stayFeatured     Int            @default(0)
   isActive         Boolean        @default(true)
   createdAt        DateTime       @default(now())
   CouponPlan       CouponPlan[]
@@ -297,9 +397,15 @@ model Subscription {
   expiresAt         DateTime
   remainingListings Int
   remainingFeatured Int
+  remainingStayListings Int        @default(0)
+  remainingStayFeatured Int        @default(0)
   isActive          Boolean          @default(true)
   plan              SubscriptionPlan @relation(fields: [planId], references: [id])
+  allocations       AllowanceAllocation[]
   user              User             @relation(fields: [userId], references: [id])
+
+  /// T-048 (R-M9): indexes for the real query patterns
+  @@index([userId, isActive, expiresAt])
 }
 
 model AnalyticsLog {
@@ -314,6 +420,24 @@ model AnalyticsLog {
   user      User?    @relation(fields: [userId], references: [id])
 }
 
+/// W7-5 (T-124): first-party funnel events. Ids only: no IP, user agent, name, email or phone. Browser events are
+/// sent only with the visitor's analytics consent; server events record facts of the visitor's own actions.
+/// Deleted after `analytics.eventRetentionDays` (nightly job).
+model AnalyticsEvent {
+  id        String   @id @default(cuid())
+  name      String
+  service   String?
+  source    String   @default("BROWSER")
+  sessionId String?
+  userId    String?
+  subjectId String?
+  createdAt DateTime @default(now())
+
+  @@index([name, createdAt])
+  @@index([service, createdAt])
+  @@index([createdAt])
+}
+
 model Payment {
   id              String           @id @default(cuid())
   userId          String
@@ -326,8 +450,24 @@ model Payment {
   provider        PaymentProvider  @default(MPESA)
   transactionCode String?
   targetSubscriptionId String?
+  /// §16.7: `amount` is what was charged; list price and discount are kept beside it.
+  couponId        String?
+  listPriceKes    Int?
+  discountKes     Int?
+  /// A-60 (W6 close): M-PESA's answers per attempt, for support — final result, early (provisional) failure inside
+  /// the prompt window, and the answer to the STK push itself.
+  resultCode      Int?
+  resultDesc      String?
+  resultVia       String?
+  earlyResultCode Int?
+  earlyResultDesc String?
+  earlyResultAt   DateTime?
+  stkResponseCode String?
+  stkResponseDesc String?
+  couponRedemption CouponRedemption?
   plan            SubscriptionPlan @relation(fields: [planId], references: [id])
-  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// D-36 (T-049): Restrict — payment history is never deleted with a user.
+  user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId, createdAt])
   @@index([provider, externalRef])
@@ -402,8 +542,11 @@ model UserPermissionOverride {
 model Amenity {
   id         String            @id @default(cuid())
   name       String            @unique
+  /// A-49: which service an amenity applies to (stays use STAY or BOTH).
+  scope      AmenityScope      @default(BOTH)
   createdAt  DateTime          @default(now())
   properties PropertyAmenity[]
+  stays      StayAmenity[]
 }
 
 model PropertyAmenity {
@@ -454,16 +597,50 @@ model SystemSetting {
   config       Json     @default("{}")
 }
 
+/// §16.7 (A-34, T-057). Exactly one of percentOff (1–100) or amountOff (≥ 1): a CHECK constraint in SQL.
 model Coupon {
-  id              String       @id @default(cuid())
-  code            String       @unique
-  percentOff      Int?
-  amountOff       Int?
-  startsAt        DateTime
-  endsAt          DateTime?
-  isActive        Boolean      @default(true)
-  createdAt       DateTime     @default(now())
-  applicablePlans CouponPlan[]
+  id                String             @id @default(cuid())
+  code              String             @unique
+  percentOff        Int?
+  amountOff         Int?
+  startsAt          DateTime
+  endsAt            DateTime?
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  maxRedemptions    Int?
+  perUserLimit      Int                @default(1)
+  appliesToAllPlans Boolean            @default(false)
+  description       String?
+  createdById       String?
+  createdBy         User?              @relation("CouponsCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedAt         DateTime           @default(now()) @updatedAt
+  applicablePlans   CouponPlan[]
+  redemptions       CouponRedemption[]
+}
+
+enum CouponRedemptionStatus {
+  RESERVED
+  REDEEMED
+  RELEASED
+}
+
+/// §16.7: one per payment that used a coupon. RESERVED at payment start, REDEEMED on SUCCESS,
+/// RELEASED on FAILED or EXPIRED.
+model CouponRedemption {
+  id          String                 @id @default(cuid())
+  couponId    String
+  userId      String
+  paymentId   String                 @unique
+  discountKes Int
+  status      CouponRedemptionStatus @default(RESERVED)
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  coupon      Coupon                 @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  user        User                   @relation("CouponRedemptions", fields: [userId], references: [id], onDelete: Restrict)
+  payment     Payment                @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([couponId, status])
+  @@index([userId, couponId])
 }
 
 model CouponPlan {
@@ -548,6 +725,8 @@ enum ListingStatus {
   DRAFT
   PUBLISHED
   UNPUBLISHED
+  /// D-36 (T-049): replaces hard delete. Hidden from the public and the owner; kept for history.
+  ARCHIVED
 }
 
 enum PaymentStatus {
@@ -610,6 +789,19 @@ enum Permission {
   MANAGE_SETTINGS
   VIEW_ANALYTICS
   MANAGE_USERS
+  // A-49 BnB Stays
+  MANAGE_OWN_STAYS
+  MANAGE_OWN_STAY_RESERVATIONS
+  MODERATE_STAYS
+  VIEW_ALL_RESERVATIONS
+  RESOLVE_RESERVATION_DISPUTES
+  // W5b (SC-21) "Rules and limits"
+  MANAGE_PLATFORM_RULES
+  // W6 (A-55) pay now, wallet, withdrawals — super admin by default, assignable in Access control
+  PROCESS_PAYOUTS
+  PROCESS_REFUNDS
+  MANAGE_PLATFORM_FEES
+  VIEW_LEDGER
 }
 
 enum ConversationType {
@@ -627,4 +819,743 @@ enum ParticipantRole {
 enum TicketStatus {
   OPEN
   CLOSED
+}
+
+/// Masked lister contact reveals on public listing pages (T-033, §16.8, A-28): leads for the lister.
+enum ContactChannel {
+  PHONE
+  EMAIL
+}
+
+model ContactReveal {
+  id            String         @id @default(cuid())
+  /// A rental listing, or (CF-3) a BnB stay: exactly one is set (CHECK in migration SQL).
+  propertyId    String?
+  property      Property?      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  stayListingId String?
+  stayListing   StayListing?   @relation(fields: [stayListingId], references: [id], onDelete: Cascade)
+  channel    ContactChannel
+  /// HMAC-SHA256 of the client IP (never the IP itself).
+  ipHash     String
+  userId     String?
+  user       User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt  DateTime       @default(now())
+
+  @@index([propertyId, createdAt])
+  @@index([stayListingId, createdAt])
+  @@index([ipHash, createdAt])
+}
+
+/// Package types (T-035, §16.6, A-32).
+enum PlanScope {
+  RENTAL
+  BNB
+  MIXED
+}
+
+enum AllowanceKind {
+  RENTAL_LISTING
+  RENTAL_FEATURED
+  STAY_LISTING
+  STAY_FEATURED
+}
+
+enum AllowanceReleaseReason {
+  UNPUBLISHED
+  UNFEATURED
+  EXPIRED
+  MOVED
+  ARCHIVED
+  ADMIN
+}
+
+/// Which package each published or featured listing uses (T-035, §16.6). At most one active
+/// (releasedAt IS NULL) allocation per (propertyId, kind): partial unique index in migration SQL.
+model AllowanceAllocation {
+  id             String                  @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription            @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind           AllowanceKind
+  propertyId     String?
+  property       Property?               @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  /// A-49: BnB allowances (STAY_LISTING, STAY_FEATURED) point at a stay listing instead of a property.
+  stayListingId  String?
+  stayListing    StayListing?            @relation(fields: [stayListingId], references: [id], onDelete: Cascade)
+  allocatedAt    DateTime                @default(now())
+  releasedAt     DateTime?
+  releaseReason  AllowanceReleaseReason?
+
+  @@index([subscriptionId, releasedAt])
+  @@index([userId, kind, releasedAt])
+  @@index([propertyId, kind])
+  @@index([stayListingId, kind])
+}
+
+/* ============================ BnB Stays (A-49, §17) ============================ */
+
+enum AmenityScope {
+  RENTAL
+  STAY
+  BOTH
+}
+
+enum StayType {
+  ENTIRE_PLACE
+  PRIVATE_ROOM
+  BUNK_BED
+  SHARED_SPACE
+}
+
+enum StayStatus {
+  DRAFT
+  PUBLISHED
+  UNPUBLISHED
+  SUSPENDED
+  ARCHIVED
+}
+
+enum StayBookingMode {
+  REQUEST
+  INSTANT
+}
+
+enum CancellationPolicy {
+  FLEXIBLE
+  MODERATE
+  FIRM
+}
+
+enum StayChargeKind {
+  FEE
+  DISCOUNT
+}
+
+enum HostPaymentMethodType {
+  MPESA_PAYBILL
+  MPESA_TILL
+  MPESA_SEND_MONEY
+  BANK_TRANSFER
+}
+
+model StayListing {
+  id                 String             @id @default(cuid())
+  hostId             String
+  host               User               @relation(fields: [hostId], references: [id])
+  slug               String             @unique
+  title              String
+  description        String             @default("")
+  stayType           StayType           @default(ENTIRE_PLACE)
+  propertyType       String?
+  bedrooms           Int                @default(1)
+  beds               Int                @default(1)
+  bathrooms          Int                @default(1)
+  maxGuests          Int                @default(2)
+  minNights          Int                @default(1)
+  maxNights          Int?
+  nightlyPriceKes    Int                @default(0)
+  cancellationPolicy CancellationPolicy @default(MODERATE)
+  bookingMode        StayBookingMode    @default(REQUEST)
+  checkInTime        String             @default("10:00")
+  checkOutTime       String             @default("10:00")
+  /// Public location: county, area and an approximate point (exact point + deterministic 300–500 m offset).
+  county             String?
+  area               String?
+  approxLat          Float?
+  approxLng          Float?
+  /// Private until CONFIRMED (guest of that booking, host, admin).
+  exactLat           Float?
+  exactLng           Float?
+  mapLink            String?
+  estate             String?
+  building           String?
+  floor              String?
+  houseNumber        String?
+  checkInDetails     String?
+  status             StayStatus         @default(DRAFT)
+  featured           Boolean            @default(false)
+  publishedAt        DateTime?
+  suspendedAt        DateTime?
+  suspendedReason    String?
+  archivedAt         DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  photos             StayPhoto[]
+  favoritedBy        StayFavorite[]
+  charges            StayCharge[]
+  amenities          StayAmenity[]
+  allocations        AllowanceAllocation[]
+  conversations      Conversation[]
+  calendarEntries    StayCalendarEntry[]
+  reservations       Reservation[]
+
+  @@index([hostId, status])
+  @@index([status, county])
+  @@index([status, nightlyPriceKes])
+  contactReveals     ContactReveal[]
+}
+
+/// W7f (A-66): stays a signed-in user saved (the rental favourites pattern, for BnB stays).
+model StayFavorite {
+  id        String      @id @default(cuid())
+  userId    String
+  stayId    String
+  createdAt DateTime    @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stay      StayListing @relation(fields: [stayId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, stayId])
+  @@index([stayId])
+}
+
+model StayPhoto {
+  id        String      @id @default(cuid())
+  listingId String
+  listing   StayListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  url       String
+  position  Int         @default(0)
+  alt       String?
+  createdAt DateTime    @default(now())
+
+  @@index([listingId, position])
+}
+
+/// Host-defined one-off line items, applied once per booking (A-49).
+model StayCharge {
+  id        String         @id @default(cuid())
+  listingId String
+  listing   StayListing    @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  label     String
+  kind      StayChargeKind
+  amountKes Int
+  position  Int            @default(0)
+
+  @@index([listingId])
+}
+
+model StayAmenity {
+  id        String      @id @default(cuid())
+  listingId String
+  listing   StayListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  amenityId String
+  amenity   Amenity     @relation(fields: [amenityId], references: [id])
+
+  @@unique([listingId, amenityId])
+}
+
+/// Never in public DTOs; bank account numbers encrypted (AES-256-GCM, HOST_PAYMENT_ENC_KEY).
+model HostPaymentMethod {
+  id                   String                @id @default(cuid())
+  hostId               String
+  host                 User                  @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  type                 HostPaymentMethodType
+  label                String?
+  businessNumber       String?
+  accountReference     String?
+  tillNumber           String?
+  phoneNumber          String?
+  accountName          String?
+  bankName             String?
+  bankBranch           String?
+  bankAccountNumberEnc String?
+  bankAccountLast4     String?
+  instructions         String?
+  isActive             Boolean               @default(true)
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@index([hostId, isActive])
+}
+
+/* ------------------------ BnB reservations (A-49, §17.4–§17.8) ------------------------ */
+
+enum ReservationStatus {
+  REQUESTED
+  AWAITING_PAYMENT
+  PAYMENT_SUBMITTED
+  CONFIRMED
+  COMPLETED
+  DECLINED
+  EXPIRED
+  CANCELLATION_REFUND_PENDING
+  CANCELLED_BY_GUEST
+  CANCELLED_BY_HOST
+  CANCELLED_BY_ADMIN
+  NO_SHOW
+  DISPUTED
+  REFUNDED
+}
+
+enum StayPaymentMode {
+  PAY_NOW
+  PAY_ON_ARRIVAL
+  PAY_AT_CHECKOUT
+}
+
+enum CalendarEntryKind {
+  RESERVATION
+  HOST_BLOCK
+}
+
+enum ReservationActor {
+  GUEST
+  HOST
+  ADMIN
+  SYSTEM
+}
+
+enum StayPaymentOutcome {
+  PAID
+  NOT_PAID
+  PAYMENT_UNCONFIRMED_BY_HOST
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+enum OutboxChannel {
+  IN_APP
+  EMAIL
+}
+
+enum OutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// The single inventory ledger (§17.6). EXCLUDE constraint and CHECK live in migration SQL (§10).
+model StayCalendarEntry {
+  id            String            @id @default(cuid())
+  listingId     String
+  listing       StayListing       @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  startDate     DateTime          @db.Date
+  endDate       DateTime          @db.Date
+  kind          CalendarEntryKind
+  reservationId String?           @unique
+  reservation   Reservation?      @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  note          String?
+  active        Boolean           @default(true)
+  createdById   String?
+  createdAt     DateTime          @default(now())
+
+  @@index([listingId, active])
+}
+
+model Reservation {
+  id                     String              @id @default(cuid())
+  code                   String              @unique
+  listingId              String
+  listing                StayListing         @relation(fields: [listingId], references: [id])
+  guestId                String
+  guest                  User                @relation("GuestReservations", fields: [guestId], references: [id])
+  hostId                 String
+  host                   User                @relation("HostReservations", fields: [hostId], references: [id])
+  checkIn                DateTime            @db.Date
+  checkOut               DateTime            @db.Date
+  nights                 Int
+  guests                 Int
+  status                 ReservationStatus   @default(REQUESTED)
+  paymentMode            StayPaymentMode?
+  /// Pricing and policy snapshot taken at request (§17.2, §17.7).
+  nightlyPriceKes        Int
+  subtotalKes            Int
+  feesKes                Int
+  discountsKes           Int
+  totalKes               Int
+  chargesSnapshot        Json                @default("[]")
+  cancellationPolicy     CancellationPolicy
+  checkInTime            String
+  checkOutTime           String
+  /// Host payment methods snapshot taken at acceptance (§17.3); never in public DTOs.
+  paymentInstructions    Json?
+  guestMessage           String?
+  paymentReference       String?
+  paymentSubmittedAt     DateTime?
+  holdExpiresAt          DateTime?
+  paymentDueAt           DateTime?
+  hostConfirmDueAt       DateTime?
+  acceptedAt             DateTime?
+  declinedAt             DateTime?
+  declineReason          String?
+  confirmedAt            DateTime?
+  paymentConfirmedAt     DateTime?
+  completedAt            DateTime?
+  paymentOutcome         StayPaymentOutcome?
+  paymentOutcomeAt       DateTime?
+  cancelledAt            DateTime?
+  cancelledBy            ReservationActor?
+  cancelWasPaid          Boolean?
+  cancelReversalExpected Boolean?
+  reversalReference      String?
+  cancelReasonCode       String?
+  cancelReasonText       String?
+  refundEntitledKes      Int?
+  refundPendingSince     DateTime?
+  refundConfirmedAt      DateTime?
+  refundAutoConfirmed    Boolean             @default(false)
+  /// W5b (SC-21): when an unanswered refund is recorded as received (set when its reference is recorded).
+  refundAutoConfirmAt    DateTime?
+  /// W5b (SC-21): when an unanswered "did the guest pay?" becomes PAYMENT_UNCONFIRMED_BY_HOST.
+  paymentOutcomeDueAt    DateTime?
+  /// W5b (SC-21): the cancellation-policy thresholds at request time ({ fullRefundHours, laterRefundPercent }).
+  policyTerms            Json?
+  /// W6 (A-55): pay now collected by CribSpot. Set at acceptance from the fee schedule in force (snapshot).
+  /// `platformFeeKes` is CribSpot's processing fee (spec "feeKes"; named apart from `feesKes`, the host's one-off fees).
+  collectedViaCribSpot   Boolean             @default(false)
+  platformFeeKes         Int?
+  hostNetKes             Int?
+  feeScheduleId          String?
+  /// Earnings release time: check-in date 00:00 Africa/Nairobi + the release delay (setting, snapshotted).
+  releaseAt              DateTime?
+  releasedAt             DateTime?
+  stayPayments           StayPayment[]
+  /// The status a CANCELLATION_REFUND_PENDING reservation takes once the refund is confirmed.
+  cancelFinalStatus      ReservationStatus?
+  /// The status a DISPUTED reservation came from.
+  disputedFromStatus     ReservationStatus?
+  version                Int                 @default(0)
+  idempotencyKey         String
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  calendarEntry          StayCalendarEntry?
+  events                 ReservationEvent[]
+  disputes               StayDispute[]
+  conversations          Conversation[]
+
+  @@unique([guestId, idempotencyKey])
+  @@index([hostId, status])
+  @@index([guestId, createdAt])
+  @@index([listingId, status])
+  @@index([status, holdExpiresAt])
+  @@index([collectedViaCribSpot, releaseAt])
+  @@index([status, paymentDueAt])
+  @@index([status, hostConfirmDueAt])
+}
+
+/// Append-only history of every transition and sensitive read (values never stored).
+model ReservationEvent {
+  id            String             @id @default(cuid())
+  reservationId String
+  reservation   Reservation        @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  type          String
+  fromStatus    ReservationStatus?
+  toStatus      ReservationStatus?
+  actorId       String?
+  actorType     ReservationActor
+  reason        String?
+  metadata      Json               @default("{}")
+  createdAt     DateTime           @default(now())
+
+  @@index([reservationId, createdAt])
+  @@index([type, createdAt])
+}
+
+model StayDispute {
+  id             String             @id @default(cuid())
+  reservationId  String
+  reservation    Reservation        @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  openedById     String
+  openedBy       ReservationActor
+  statement      String
+  evidence       String?
+  status         DisputeStatus      @default(OPEN)
+  previousStatus ReservationStatus
+  outcome        ReservationStatus?
+  decisionNote   String?
+  decidedById    String?
+  decidedAt      DateTime?
+  createdAt      DateTime           @default(now())
+
+  @@index([status, createdAt])
+  @@index([reservationId])
+}
+
+/// Notifications written in the same transaction as the change they report; sent by the timers job.
+model NotificationOutbox {
+  id        String        @id @default(cuid())
+  dedupeKey String        @unique
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   OutboxChannel
+  title     String
+  body      String
+  link      String?
+  status    OutboxStatus  @default(PENDING)
+  attempts  Int           @default(0)
+  lastError String?
+  sentAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([status, createdAt])
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * W6 (A-55, spec §4) — double-entry ledger. Integer KES. Append-only: entries and transactions are
+ * never updated or deleted (DB trigger); every transaction balances to 0 at commit (deferred
+ * constraint trigger); account balances and host wallets are maintained by an AFTER INSERT trigger
+ * and protected by CHECKs (host pending/available/in-withdrawal, liabilities and 1300 never negative).
+ * Migration 20261206100000_ledger holds the SQL. Only `postTransaction()` writes entries.
+ * ---------------------------------------------------------------------------------------------- */
+
+enum LedgerNormal {
+  DEBIT
+  CREDIT
+}
+
+model LedgerAccount {
+  id            String       @id @default(cuid())
+  /// "1100" for a single account, "2000:<hostId>" / "2300:<reservationId>" for sub-accounts.
+  key           String       @unique
+  code          String
+  name          String
+  normal        LedgerNormal
+  hostId        String?
+  reservationId String?
+  /// Balance in the account's normal direction (maintained by the DB trigger; checked nightly).
+  balanceKes    Int          @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @default(now()) @updatedAt
+  entries       LedgerEntry[]
+
+  @@index([code])
+  @@index([hostId])
+  @@index([reservationId])
+}
+
+model LedgerTransaction {
+  id             String        @id @default(cuid())
+  kind           String
+  memo           String?
+  /// Each money action posts once (a retry returns the first posting).
+  idempotencyKey String?       @unique
+  reservationId  String?
+  stayPaymentId  String?
+  paymentId      String?
+  withdrawalId   String?
+  refundPayoutId String?
+  actorId        String?
+  createdAt      DateTime      @default(now())
+  entries        LedgerEntry[]
+
+  @@index([reservationId])
+  @@index([kind, createdAt])
+  @@index([createdAt])
+}
+
+model LedgerEntry {
+  id            String            @id @default(cuid())
+  transactionId String
+  accountId     String
+  debitKes      Int               @default(0)
+  creditKes     Int               @default(0)
+  reservationId String?
+  hostId        String?
+  createdAt     DateTime          @default(now())
+  transaction   LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  account       LedgerAccount     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, createdAt])
+  @@index([transactionId])
+  @@index([reservationId])
+  @@index([hostId, createdAt])
+}
+
+/// Cached per-host balances (2000 pending, 2100 available, 2200 in withdrawal, 1300 debt), kept by the ledger trigger.
+model HostWallet {
+  hostId          String   @id
+  pendingKes      Int      @default(0)
+  availableKes    Int      @default(0)
+  inWithdrawalKes Int      @default(0)
+  debtKes         Int      @default(0)
+  updatedAt       DateTime @default(now())
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * W6 (A-55, spec §2–§7) — fee schedule, pay now (StayPayment), refund queue, payout methods, withdrawals.
+ * Migration 20261206110000_pay_now_wallet.
+ * ---------------------------------------------------------------------------------------------- */
+
+enum FeeType {
+  PERCENT
+  FLAT
+  RANGES
+}
+
+/// Versioned processing-fee schedule (spec §7). The highest version is in force; bookings snapshot the id.
+model FeeSchedule {
+  id          String   @id @default(cuid())
+  version     Int      @unique
+  type        FeeType
+  /// Percentage in basis points (400 = 4%).
+  percentBp   Int?
+  flatKes     Int?
+  /// RANGES: [{ upToKes: number | null, type: "PERCENT" | "FLAT", percentBp?, flatKes? }], ascending.
+  bands       Json?
+  minFeeKes   Int?
+  maxFeeKes   Int?
+  reason      String
+  createdById String?
+  createdAt   DateTime @default(now())
+}
+
+enum StayPaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  EXPIRED
+}
+
+/// One M-PESA STK attempt for a pay-now booking (separate from package `Payment`).
+model StayPayment {
+  id                String            @id @default(cuid())
+  reservationId     String
+  reservation       Reservation       @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  guestId           String
+  amountKes         Int
+  /// Payer phone (2547…/2541…). Never logged unmasked.
+  phone             String
+  status            StayPaymentStatus @default(PENDING)
+  idempotencyKey    String            @unique
+  checkoutRequestId String?           @unique
+  merchantRequestId String?
+  receipt           String?           @unique
+  resultCode        Int?
+  /// W6c: M-PESA's own result text for the final answer, and where it came from (CALLBACK, QUERY, RECONCILE …).
+  resultDesc        String?
+  resultVia         String?
+  /// W6c: Daraja's answer to the STK push request itself.
+  stkResponseCode   String?
+  stkResponseDesc   String?
+  /// W6c: a provisional failure received inside the prompt window (not final; see STK_PROMPT_WINDOW_MS).
+  earlyResultCode   Int?
+  earlyResultDesc   String?
+  earlyResultAt     DateTime?
+  failureReason     String?
+  /// Where a verified payment went: BOOKING (confirmed it) or SUSPENSE (late, duplicate, mismatched).
+  disposition       String?
+  suspenseReason    String?
+  callbackAmountKes Int?
+  completedAt       DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([reservationId, createdAt])
+  @@index([guestId, createdAt])
+  @@index([status, createdAt])
+}
+
+enum RefundSource {
+  CANCELLATION
+  SUSPENSE
+  DISPUTE
+}
+
+enum RefundPayoutStatus {
+  DUE
+  PAID
+}
+
+/// Refund queue item (2300 refund payable or 2400 suspense), paid by an admin by hand (spec §3).
+model RefundPayout {
+  id            String             @id @default(cuid())
+  reservationId String?
+  stayPaymentId String?
+  guestId       String?
+  phone         String?
+  amountKes     Int
+  source        RefundSource
+  status        RefundPayoutStatus @default(DUE)
+  reason        String
+  reference     String?            @unique
+  amountSentKes Int?
+  chargesKes    Int?
+  sentAt        DateTime?
+  processedById String?
+  paidAt        DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([status, createdAt])
+  @@index([reservationId])
+}
+
+enum PayoutMethodType {
+  MPESA
+  BANK
+}
+
+enum NameCheckStatus {
+  NOT_NEEDED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Where a host's withdrawals are paid (spec §6). Separate from the guest-facing HostPaymentMethod.
+model HostPayoutMethod {
+  id               String           @id @default(cuid())
+  hostId           String
+  type             PayoutMethodType
+  accountName      String
+  mpesaPhone       String?
+  bankName         String?
+  bankBranch       String?
+  /// AES-256-GCM with HOST_PAYMENT_ENC_KEY; never returned except in the audited admin review.
+  accountNumberEnc String?
+  accountLast4     String?
+  active           Boolean          @default(true)
+  nameCheck        NameCheckStatus  @default(NOT_NEEDED)
+  nameCheckedById  String?
+  nameCheckedAt    DateTime?
+  /// End of the cooling-off (setting, 0 = at once).
+  usableFrom       DateTime
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([hostId, active])
+  @@index([nameCheck])
+}
+
+enum WithdrawalStatus {
+  REQUESTED
+  APPROVED
+  PROCESSING
+  PAID
+  FAILED
+  REJECTED
+  CANCELLED
+}
+
+enum PayoutProviderKind {
+  MANUAL
+  MPESA_B2C
+}
+
+model Withdrawal {
+  id             String             @id @default(cuid())
+  hostId         String
+  amountKes      Int
+  payoutMethodId String
+  /// Masked snapshot of the payout method at request (no full numbers).
+  methodSnapshot Json
+  status         WithdrawalStatus   @default(REQUESTED)
+  provider       PayoutProviderKind @default(MANUAL)
+  idempotencyKey String             @unique
+  reference      String?            @unique
+  amountSentKes  Int?
+  chargesKes     Int?
+  sentAt         DateTime?
+  rejectReason   String?
+  processedById  String?
+  paidAt         DateTime?
+  cancelledAt    DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@index([hostId, status])
+  @@index([status, createdAt])
 }

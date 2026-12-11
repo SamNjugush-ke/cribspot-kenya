@@ -1,4 +1,5 @@
 //backend/src/controllers/notification.controller.ts
+import { serverError } from "../lib/http/serverError";
 import { Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { Role } from "@prisma/client";
@@ -86,7 +87,7 @@ export const listMyNotifications = async (req: Request, res: Response) => {
 
     return res.json({ items });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to load notifications", error: String(err?.message || err) });
+    return serverError(res, "Failed to load notifications", err);
   }
 };
 
@@ -104,7 +105,7 @@ export const unreadNotificationsCount = async (req: Request, res: Response) => {
 
     return res.json({ count });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to count notifications", error: String(err?.message || err) });
+    return serverError(res, "Failed to count notifications", err);
   }
 };
 
@@ -126,7 +127,7 @@ export const markNotificationRead = async (req: Request, res: Response) => {
 
     return res.json({ ok: true, updated: updated.count });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to mark read", error: String(err?.message || err) });
+    return serverError(res, "Failed to mark read", err);
   }
 };
 
@@ -183,7 +184,7 @@ export const createInAppBroadcast = async (req: Request, res: Response) => {
 
     return res.status(201).json({ created: recipientIds.length });
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to broadcast", error: String(err?.message || err) });
+    return serverError(res, "Failed to broadcast", err);
   }
 };
 
@@ -215,7 +216,7 @@ export const testEmail = async (req: Request, res: Response) => {
     await sendMail({ to, subject: "Test email", html: "<p>This is a test.</p>" });
     res.json({ ok: true, to });
   } catch (err: any) {
-    res.status(500).json({ message: "Failed to send test", error: String(err?.message || err) });
+    serverError(res, "Failed to send test", err);
   }
 };
 
@@ -244,7 +245,7 @@ export const broadcastNewsletter = async (req: Request, res: Response) => {
     await Notifications.broadcast(to, subject, html);
     res.json({ sent: to.length });
   } catch (err: any) {
-    res.status(500).json({ message: "Broadcast failed", error: String(err?.message || err) });
+    serverError(res, "Broadcast failed", err);
   }
 };
 
@@ -275,6 +276,6 @@ export const broadcastRaw = async (req: Request, res: Response) => {
     await Notifications.broadcast(recipients, subject, html);
     res.json({ sent: recipients.length });
   } catch (err: any) {
-    res.status(500).json({ message: "Broadcast failed", error: String(err?.message || err) });
+    serverError(res, "Broadcast failed", err);
   }
 };

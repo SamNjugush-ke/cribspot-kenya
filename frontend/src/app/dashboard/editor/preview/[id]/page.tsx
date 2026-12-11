@@ -51,7 +51,7 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
     };
   }, [params.id]);
 
-  if (loading) return <div className="p-6 text-sm text-gray-600">Loading preview…</div>;
+  if (loading) return <div className="p-6 text-sm text-[#5F6673]">Loading preview…</div>;
 
   if (err || !blog) {
     return (
@@ -77,7 +77,7 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
       <div className="mb-5 flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Preview</h1>
-          <p className="text-sm text-gray-600">Drafts are visible here (authenticated).</p>
+          <p className="text-sm text-[#5F6673]">Drafts are visible here (authenticated).</p>
         </div>
         <div className="flex gap-2">
           <Link href={`/dashboard/editor/blog-editor?id=${blog.id}`} className="rounded-lg border px-4 py-2 text-sm hover:bg-gray-50">
@@ -102,7 +102,7 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
       )}
 
       <div className="mx-auto grid max-w-6xl gap-6 lg:grid-cols-12">
-        <article className="min-w-0 rounded-xl border bg-white p-5 lg:col-span-9">
+        <article className="min-w-0 rounded-[18px] border border-[#E8EBF0] bg-white p-5 lg:col-span-9">
           <div className="mb-3 flex items-center justify-between">
             <span
               className={[
@@ -115,7 +115,7 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
               {blog.published ? 'Published' : 'Draft'}
             </span>
 
-            <div className="text-xs text-gray-500">{blog.authorUser?.name ? `By ${blog.authorUser.name}` : ''}</div>
+            <div className="text-xs text-[#5F6673]">{blog.authorUser?.name ? `By ${blog.authorUser.name}` : ''}</div>
           </div>
 
           <h2 className="mb-2 text-2xl font-semibold [overflow-wrap:anywhere]">{blog.title}</h2>
@@ -130,12 +130,12 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
               dangerouslySetInnerHTML={{ __html: blog.contentHtml }}
             />
           ) : (
-            <p className="text-sm text-gray-600">No content yet.</p>
+            <p className="text-sm text-[#5F6673]">No content yet.</p>
           )}
         </article>
 
         <aside className="space-y-4 lg:col-span-3">
-          <div className="rounded-xl border bg-white p-4">
+          <div className="rounded-[18px] border border-[#E8EBF0] bg-white p-4">
             <div className="mb-2 text-sm font-semibold">Categories</div>
             {cats.length ? (
               <div className="flex flex-wrap gap-2">
@@ -146,11 +146,11 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-gray-500">None</div>
+              <div className="text-xs text-[#5F6673]">None</div>
             )}
           </div>
 
-          <div className="rounded-xl border bg-white p-4">
+          <div className="rounded-[18px] border border-[#E8EBF0] bg-white p-4">
             <div className="mb-2 text-sm font-semibold">Tags</div>
             {tags.length ? (
               <div className="flex flex-wrap gap-2">
@@ -161,7 +161,7 @@ export default function BlogPreviewPage({ params }: { params: { id: string } }) 
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-gray-500">None</div>
+              <div className="text-xs text-[#5F6673]">None</div>
             )}
           </div>
         </aside>

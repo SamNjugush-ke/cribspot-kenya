@@ -1,5 +1,6 @@
 // backend/src/utils/jwt.ts
 import jwt, { type Secret, type SignOptions } from "jsonwebtoken";
+import { env } from "../config/env";
 
 export type JwtPayload = {
   id: string;
@@ -10,11 +11,12 @@ export type JwtPayload = {
   impersonatedUserId?: string;
 };
 
-export const JWT_SECRET: Secret = process.env.JWT_SECRET || "fallbacksecret";
+// Validated by src/config/env.ts (required, at least 32 characters); there is no fallback (T-010).
+export const JWT_SECRET: Secret = env.JWT_SECRET;
 
 export function generateToken(payload: JwtPayload | Record<string, any>): string {
   const opts: SignOptions = {
-    expiresIn: (process.env.JWT_EXPIRES_IN || "7d") as SignOptions["expiresIn"],
+    expiresIn: (env.JWT_EXPIRES_IN || "7d") as SignOptions["expiresIn"],
   };
 
   return jwt.sign(payload as object, JWT_SECRET, opts);

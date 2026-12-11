@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import Guard from '@/components/auth/Guard';
-import { Card, CardContent } from '@/components/ui/card';
+import RequirePermission from "@/components/super/RequirePermission";
+import Link from 'next/link';
+import { Button } from '@/components/ui/button';
+import { PageHeader, SectionCard, StatTile, TileSkeleton } from '@/components/dashboard/blocks';
 import { apiFetch } from '@/lib/apiClient';
 import {
   LineChart,
@@ -19,6 +21,7 @@ import {
   Pie,
   Cell,
 } from 'recharts';
+import { notify } from "@/lib/feedback";
 
 // Backend summary is nested (e.g. users.total, listings.total, payments.totalAmount)
 type Summary = {
@@ -26,9 +29,12 @@ type Summary = {
   listings?: { total?: number; published?: number; drafts?: number };
   payments?: { totalAmount?: number; totalCount?: number; successCount?: number };
   subscriptions?: { active?: number; total?: number };
+  /** W6 (OD-6): CribSpot revenue apart from guest funds held for hosts. */
+  revenue?: { packagesKes: number; feesKes: number; totalKes: number };
+  guestFunds?: { heldKes: number };
 };
 
-type Revenue = { month: string; total: number };
+type Revenue = { month: string; total: number; packages?: number; fees?: number };
 type SubStatus = { active: number; expired: number };
 
 // Normalize whatever Prisma returns for groupBy _count
@@ -37,9 +43,9 @@ type Distribution = { county: string; count: number };
 
 export default function AnalyticsPage() {
   return (
-    <Guard allowed={['SUPER_ADMIN']}>
+    <RequirePermission anyOf={["VIEW_ANALYTICS"]}>
       <AnalyticsInner />
-    </Guard>
+    </RequirePermission>
   );
 }
 
@@ -85,7 +91,7 @@ function AnalyticsInner() {
       setSubStatus(ss ?? null);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || 'Failed to load analytics');
+      notify(e?.message || 'Failed to load analytics');
     }
   }
 
@@ -98,101 +104,83 @@ function AnalyticsInner() {
   const kpiUsers = Number(summary?.users?.total ?? 0);
   const kpiListers = Number(summary?.users?.listers ?? 0);
   const kpiListings = Number(summary?.listings?.total ?? 0);
-  const kpiPaymentsKes = Number(summary?.payments?.totalAmount ?? 0);
+  const kpiRevenueKes = Number(summary?.revenue?.totalKes ?? summary?.payments?.totalAmount ?? 0);
   const kpiSubscriptions = Number(summary?.subscriptions?.active ?? summary?.subscriptions?.total ?? 0);
 
+  const axis = { stroke: '#5F6673', fontSize: 12 };
   return (
-    <section className="space-y-8">
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <h1 className="text-2xl font-bold">Analytics</h1>
-        <button
-          className="text-xs px-3 py-1.5 rounded-md border bg-white hover:bg-brand-gray"
-          onClick={loadData}
-        >
-          Refresh
-        </button>
-      </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Analytics"
+        description="Platform totals and trends. CribSpot revenue is always shown apart from guest funds held for hosts."
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link href="/dashboard/super/analytics/funnel">Visitor funnel</Link>
+            </Button>
+            <Button variant="outline" onClick={loadData}>
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
-      {/* KPI Summary */}
-      {summary && (
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-sm text-gray-600">Users</div>
-              <div className="text-2xl font-semibold">{kpiUsers}</div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-sm text-gray-600">Listers</div>
-              <div className="text-2xl font-semibold">{kpiListers}</div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-sm text-gray-600">Listings</div>
-              <div className="text-2xl font-semibold">{kpiListings}</div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-sm text-gray-600">Payments</div>
-              <div className="text-2xl font-semibold">
-                KES {kpiPaymentsKes.toLocaleString()}
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-sm text-gray-600">Subscriptions</div>
-              <div className="text-2xl font-semibold">{kpiSubscriptions}</div>
-            </CardContent>
-          </Card>
+      {summary ? (
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" aria-label="Totals">
+          <StatTile label="Users" value={kpiUsers.toLocaleString('en-KE')} />
+          <StatTile label="Listers" value={kpiListers.toLocaleString('en-KE')} />
+          <StatTile label="Listings" value={kpiListings.toLocaleString('en-KE')} />
+          <StatTile label="Active subscriptions" value={kpiSubscriptions.toLocaleString('en-KE')} />
+          <StatTile
+            label="CribSpot revenue"
+            value={`KES ${kpiRevenueKes.toLocaleString('en-KE')}`}
+            hint={`Packages KES ${(summary.revenue?.packagesKes ?? 0).toLocaleString('en-KE')} · fees KES ${(summary.revenue?.feesKes ?? 0).toLocaleString('en-KE')}`}
+          />
+          <StatTile label="Guest funds held" value={`KES ${(summary.guestFunds?.heldKes ?? 0).toLocaleString('en-KE')}`} hint="Not revenue" />
+        </section>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-3">
+          {Array.from({ length: 3 }, (_, i) => (
+            <TileSkeleton key={i} />
+          ))}
         </div>
       )}
 
-      {/* Revenue by Month */}
       {revenue.length > 0 && (
-        <Card>
-          <CardContent className="p-4">
-            <h2 className="text-lg font-semibold mb-4">Revenue (last 12 months)</h2>
-            <ResponsiveContainer width="100%" height={300}>
-              <LineChart data={revenue}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="month" />
-                <YAxis />
-                <Tooltip />
-                <Legend />
-                <Line type="monotone" dataKey="total" stroke="#004AAD" />
-              </LineChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+        <SectionCard title="CribSpot revenue (last 12 months)" id="an-rev">
+          <p className="text-sm text-[#5F6673]">Package payments and processing fees earned. Guest money held for hosts is never counted here.</p>
+          <ResponsiveContainer width="100%" height={300}>
+            <LineChart data={revenue}>
+              <CartesianGrid stroke="#E8EBF0" strokeDasharray="3 3" />
+              <XAxis dataKey="month" tick={axis} />
+              <YAxis tick={axis} />
+              <Tooltip />
+              <Legend />
+              <Line type="monotone" dataKey="total" name="Total" stroke="#004AAD" strokeWidth={2} />
+              <Line type="monotone" dataKey="packages" name="Packages" stroke="#00214F" />
+              <Line type="monotone" dataKey="fees" name="Processing fees" stroke="#3FA9F5" />
+            </LineChart>
+          </ResponsiveContainer>
+        </SectionCard>
       )}
 
-      {/* Property Distribution by County */}
-      {distForChart.length > 0 && (
-        <Card>
-          <CardContent className="p-4">
-            <h2 className="text-lg font-semibold mb-4">Property Distribution (Top 12 counties)</h2>
+      <div className="grid gap-5 lg:grid-cols-2">
+        {distForChart.length > 0 && (
+          <SectionCard title="Listings by county (top 12)" id="an-county">
             <ResponsiveContainer width="100%" height={300}>
               <BarChart data={distForChart}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="county" />
-                <YAxis />
+                <CartesianGrid stroke="#E8EBF0" strokeDasharray="3 3" />
+                <XAxis dataKey="county" tick={axis} />
+                <YAxis tick={axis} allowDecimals={false} />
                 <Tooltip />
-                <Bar dataKey="count" fill="#3FA9F5" />
+                <Bar dataKey="count" name="Listings" fill="#004AAD" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
-          </CardContent>
-        </Card>
-      )}
+          </SectionCard>
+        )}
 
-      {/* Subscription Status Pie */}
-      {subStatus && (
-        <Card>
-          <CardContent className="p-4">
-            <h2 className="text-lg font-semibold mb-4">Subscriptions Status</h2>
+        {subStatus && (
+          <SectionCard title="Subscriptions" id="an-subs">
             <ResponsiveContainer width="100%" height={300}>
               <PieChart>
                 <Pie
@@ -207,18 +195,21 @@ function AnalyticsInner() {
                     const { name, percent } = props;
                     return `${name} ${(percent * 100).toFixed(0)}%`;
                   }}
-                  outerRadius={120}
+                  outerRadius={110}
                   dataKey="value"
                 >
-                  <Cell fill="#00C49F" />
-                  <Cell fill="#FF8042" />
+                  <Cell fill="#1D8A4E" />
+                  <Cell fill="#8A93A3" />
                 </Pie>
                 <Tooltip />
               </PieChart>
             </ResponsiveContainer>
-          </CardContent>
-        </Card>
-      )}
+            <p className="text-sm text-[#5F6673]">
+              Active {subStatus.active.toLocaleString('en-KE')} · expired {subStatus.expired.toLocaleString('en-KE')}
+            </p>
+          </SectionCard>
+        )}
+      </div>
     </section>
   );
 }

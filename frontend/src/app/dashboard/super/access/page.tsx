@@ -3,19 +3,21 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Guard from "@/components/auth/Guard";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Check } from "lucide-react";
+import { DataTable, EmptyState, PageHeader, SectionCard, SettingsLayout, StatusPill, type Column } from "@/components/dashboard/blocks";
+import { roleName } from "@/lib/routes";
+import { plural } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-import RoleBadge from "@/components/rbac/RoleBadge";
 import PermGroup from "@/components/rbac/PermGroup";
 
 import type { Role, Permission, RoleDefinition, UserLite } from "@/types/rbac";
 import {
   PERMISSION_GROUPS,
+  PERMISSION_LABELS,
   getRoleDefs,
   createRoleDef,
   updateRoleDef,
@@ -28,6 +30,7 @@ import {
 } from "@/lib/rbac";
 
 import { adminFetch } from "@/lib/adminFetch";
+import { confirmAction, notify } from "@/lib/feedback";
 
 type EffectiveRbac = {
   userId: string;
@@ -229,7 +232,7 @@ function AccessInner() {
       setRolePerms(active.permissions || []);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to save role");
+      notify(e?.message || "Failed to save role");
     } finally {
       setRoleSaving(false);
     }
@@ -264,13 +267,13 @@ function AccessInner() {
       setRoleSavedAt(null);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to create role");
+      notify(e?.message || "Failed to create role");
     }
   };
 
   const doDeleteRole = async (name: string) => {
     if (name === "SUPER_ADMIN") return;
-    const ok = confirm(`Delete role "${name}"? This cannot be undone.`);
+    const ok = await confirmAction({ title: `Delete role "${name}"?`, description: "This cannot be undone.", confirmLabel: "Delete role", destructive: true });
     if (!ok) return;
 
     try {
@@ -285,7 +288,7 @@ function AccessInner() {
       setRoleSavedAt(null);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to delete role");
+      notify(e?.message || "Failed to delete role");
     }
   };
 
@@ -311,7 +314,7 @@ function AccessInner() {
       setRoleSavedAt(null);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to seed default roles");
+      notify(e?.message || "Failed to seed default roles");
     }
   };
 
@@ -325,7 +328,7 @@ function AccessInner() {
       u.slice(0, 25).forEach((x) => void refreshEffective(x.id));
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to load users");
+      notify(e?.message || "Failed to load users");
     } finally {
       setUsersLoading(false);
     }
@@ -348,7 +351,7 @@ function AccessInner() {
       setOvOpen(true);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to open overrides");
+      notify(e?.message || "Failed to open overrides");
     }
   };
 
@@ -367,7 +370,7 @@ function AccessInner() {
       await refreshEffective(ovUser.id);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to save overrides");
+      notify(e?.message || "Failed to save overrides");
     } finally {
       setOvSaving(false);
     }
@@ -412,7 +415,7 @@ function AccessInner() {
     if (!attachUser) return;
     const roleName = attachRoleName.trim();
     if (!roleName) {
-      alert("Select a Role Definition to attach.");
+      notify("Select a Role Definition to attach.");
       return;
     }
 
@@ -423,7 +426,7 @@ function AccessInner() {
       await refreshEffective(attachUser.id);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to attach role definition");
+      notify(e?.message || "Failed to attach role definition");
     } finally {
       setAttachSaving(false);
     }
@@ -454,233 +457,208 @@ function AccessInner() {
       await refreshEffective(changeUser.id);
     } catch (e: any) {
       console.error(e);
-      alert(e?.message || "Failed to change role");
+      notify(e?.message || "Failed to change role");
     } finally {
       setChangeSaving(false);
     }
   };
 
   // ---------- UI ----------
+  const userCols: Column<UserLite>[] = [
+    { key: "name", header: "Name", cell: (u) => <strong>{u.name || "—"}</strong> },
+    { key: "email", header: "Email", cell: (u) => u.email },
+    {
+      key: "roles",
+      header: "Roles",
+      cell: (u) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusPill tone={u.role === "ADMIN" || u.role === "SUPER_ADMIN" ? "blue" : "grey"}>{roleName(u.role)}</StatusPill>
+          {(effByUser[u.id]?.roleDefs || []).map((rd) => (
+            <StatusPill key={rd} tone="blue">
+              + {rd}
+            </StatusPill>
+          ))}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      srOnlyHeader: true,
+      className: "text-right",
+      cell: (u) => (
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" size="sm" onClick={() => openOverrides(u)} aria-label={`Permission overrides for ${u.name || u.email}`}>
+            Overrides
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => openChangeRole(u)} aria-label={`Change the role of ${u.name || u.email}`}>
+            Change role
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => openAttach(u)} aria-label={`Add a role to ${u.name || u.email}`}>
+            Add a role
+          </Button>
+        </div>
+      ),
+    },
+  ];
+  const allPerms = Object.values(PERMISSION_GROUPS).flat() as Permission[];
+
   return (
-    <section className="space-y-6">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-bold">Access Control</h1>
-          <p className="text-sm opacity-70">Manage Role Definitions, primary roles, role attachments, and per-user overrides.</p>
-        </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="Access control"
+        description="Roles and their permissions, the permission matrix, and each person's role and overrides."
+        actions={
+          <>
+            {roleSavedAt ? <StatusPill tone="green">Saved</StatusPill> : null}
+            <Button variant="outline" onClick={() => setCreating(true)}>
+              New role
+            </Button>
+            <Button variant="outline" onClick={seedDefaultRoles}>
+              Add the standard roles
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex gap-2 items-center flex-wrap">
-          {roleSavedAt && (
-            <span className="text-xs px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-              Saved
-            </span>
-          )}
-          <Button variant="outline" onClick={() => setCreating(true)}>
-            New Role
-          </Button>
-          <Button variant="outline" onClick={seedDefaultRoles}>
-            Seed Default Roles
-          </Button>
-          <Button
-            className="bg-brand-blue text-white"
-            disabled={!activeRole || !roleDirty || roleSaving || roleLocked}
-            onClick={saveRole}
-          >
-            {roleSaving ? "Saving..." : "Save Role Permissions"}
-          </Button>
-        </div>
-      </div>
-
-      <Tabs defaultValue="roles">
-        <TabsList>
-          <TabsTrigger value="roles">Roles</TabsTrigger>
-          <TabsTrigger value="users">Users</TabsTrigger>
-        </TabsList>
-
-        {/* ROLES TAB */}
-        <TabsContent value="roles" className="mt-4">
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-            <div className="rounded-xl border bg-white p-4">
-              <Label>Search roles</Label>
-              <Input
-                className="mt-1"
-                value={roleQuery}
-                onChange={(e) => setRoleQuery(e.target.value)}
-                placeholder="e.g. EDITOR, REVIEWER..."
-              />
-
-              <div className="mt-3 text-xs opacity-70">
-                {filteredRoles.length} role{filteredRoles.length === 1 ? "" : "s"}
-              </div>
-
-              <ul className="mt-2 space-y-1 max-h-[60vh] overflow-auto pr-1">
-                {filteredRoles.map(r => (
-                  <li key={r.name} className="flex items-center justify-between gap-2">
-                    <button
-                      className={cx(
-                        "text-left flex-1 px-2 py-1 rounded-md hover:bg-brand-gray",
-                        activeRole?.name === r.name && "bg-brand-gray"
-                      )}
-                      onClick={() => selectRole(r)}
-                      title={r.description || r.name}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium">{r.name}</span>
-                        <span className="text-[11px] opacity-60">{(r.permissions || []).length}</span>
-                      </div>
-                      {!!r.description && (
-                        <div className="text-xs opacity-60 line-clamp-1">{r.description}</div>
-                      )}
-                    </button>
-
-                    {r.name !== "SUPER_ADMIN" && (
-                      <button className="text-xs text-red-600 hover:underline" onClick={() => doDeleteRole(r.name)}>
-                        Delete
-                      </button>
-                    )}
-                  </li>
-                ))}
-
-                {!filteredRoles.length && (
-                  <li className="text-sm text-gray-500 py-6 text-center">No roles</li>
-                )}
-              </ul>
-            </div>
-
-            <div className="xl:col-span-2 rounded-xl border bg-white p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="font-semibold">
-                  Role: <span className="font-mono">{activeRole?.name || "—"}</span>
-                </div>
-
-                {roleDirty && (
-                  <span className="text-xs px-2 py-1 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                    Unsaved changes
-                  </span>
-                )}
-              </div>
-
-              {roleLocked && (
-                <div className="text-xs px-3 py-2 rounded-md border bg-amber-50 text-amber-800">
-                  SUPER_USER is protected and cannot be edited.
-                </div>
-              )}
-
-              <div className={cx("space-y-3", roleLocked && "opacity-60 pointer-events-none")}>
-                {Object.entries(PERMISSION_GROUPS).map(([group, list]) => (
-                  <PermGroup
-                    key={group}
-                    title={group}
-                    items={list as Permission[]}
-                    value={rolePerms}
-                    onToggle={toggleRolePerm}
-                  />
-                ))}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <Button
-                  className="bg-brand-blue text-white"
-                  disabled={!activeRole || !roleDirty || roleSaving || roleLocked}
-                  onClick={saveRole}
-                >
-                  {roleSaving ? "Saving..." : "Save Changes"}
-                </Button>
-              </div>
-            </div>
+      <SettingsLayout
+        sections={[
+          ["roles", "Roles"],
+          ["permissions", "Permissions"],
+          ["matrix", "Permission matrix"],
+          ["people", "People"],
+        ]}
+      >
+        <SectionCard title="Roles" id="roles">
+          <div>
+            <Label htmlFor="role-q">Search roles</Label>
+            <Input id="role-q" className="mt-1" value={roleQuery} onChange={(e) => setRoleQuery(e.target.value)} placeholder="e.g. Finance" />
           </div>
-        </TabsContent>
-
-        {/* USERS TAB */}
-        <TabsContent value="users" className="mt-4">
-          <div className="rounded-xl border bg-white p-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div>
-                <Label>Search users</Label>
-                <Input value={userQ} onChange={(e) => setUserQ(e.target.value)} placeholder="name or email" />
-              </div>
-
-              <div>
-                <Label>Primary role</Label>
-                <select
-                  className="rounded-md border px-3 py-2 w-full"
-                  value={roleFilter}
-                  onChange={(e) => setRoleFilter(e.target.value as any)}
-                >
-                  {primaryRoleOptions.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-end">
-                <Button variant="outline" onClick={refreshUsers} disabled={usersLoading}>
-                  {usersLoading ? "Refreshing..." : "Refresh"}
-                </Button>
-              </div>
-            </div>
-
-            <div className="mt-4 overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Roles</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-
-                <TableBody>
-                  {filteredUsers.map(u => (
-                    <TableRow key={u.id}>
-                      <TableCell>{u.name || "—"}</TableCell>
-                      <TableCell className="font-mono text-xs">{u.email}</TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <RoleBadge role={u.role as any} />
-                          {(effByUser[u.id]?.roleDefs || []).map((rd) => (
-                            <span
-                              key={rd}
-                              className="text-[11px] px-2 py-0.5 rounded-full border bg-white"
-                              title="Attached Role Definition"
-                            >
-                              +{rd}
-                            </span>
-                          ))}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex justify-end gap-2 flex-wrap">
-                          <Button variant="outline" size="sm" onClick={() => openOverrides(u)}>
-                            Overrides
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => openChangeRole(u)}>
-                            Change Role
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => openAttach(u)}>
-                            Attach RoleDef
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-
-                  {!filteredUsers.length && (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-center text-gray-500 py-6">
-                        No users
-                      </TableCell>
-                    </TableRow>
+          <p className="text-xs text-[#5F6673]">{plural(filteredRoles.length, "role")}</p>
+          {filteredRoles.length ? (
+            <ul className="divide-y divide-[#E8EBF0]">
+              {filteredRoles.map((r) => (
+                <li key={r.name} className="flex items-center justify-between gap-2 py-2">
+                  <button
+                    type="button"
+                    className={cx("dash-focus flex-1 rounded-[10px] px-2 py-1.5 text-left hover:bg-[#F4F6F9]", activeRole?.name === r.name && "bg-[#EAF3FE]")}
+                    aria-pressed={activeRole?.name === r.name}
+                    onClick={() => {
+                      selectRole(r);
+                      document.getElementById("permissions")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{r.name}</span>
+                      <span className="text-xs text-[#5F6673]">{plural((r.permissions || []).length, "permission")}</span>
+                    </span>
+                    {r.description ? <span className="line-clamp-1 block text-xs text-[#5F6673]">{r.description}</span> : null}
+                  </button>
+                  {r.name !== "SUPER_ADMIN" && (
+                    <Button variant="ghost" size="sm" className="text-red-700" onClick={() => doDeleteRole(r.name)} aria-label={`Delete the role ${r.name}`}>
+                      Delete
+                    </Button>
                   )}
-                </TableBody>
-              </Table>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState title="No roles" text="Add the standard roles or create a new one." />
+          )}
+        </SectionCard>
+
+        <SectionCard
+          title={activeRole ? `Permissions: ${activeRole.name}` : "Permissions"}
+          id="permissions"
+          actions={roleDirty ? <StatusPill tone="amber">Unsaved changes</StatusPill> : null}
+        >
+          {!activeRole ? (
+            <p className="text-sm text-[#5F6673]">Choose a role above to see and change its permissions.</p>
+          ) : (
+            <>
+              {roleLocked && <p className="rounded-xl bg-[#FFF3D6] p-2 text-sm text-[#8A5A00]">This role is protected and cannot be edited.</p>}
+              <div className={cx("space-y-3", roleLocked && "pointer-events-none opacity-60")}>
+                {Object.entries(PERMISSION_GROUPS).map(([group, list]) => (
+                  <PermGroup key={group} title={group} items={list as Permission[]} value={rolePerms} onToggle={toggleRolePerm} />
+                ))}
+              </div>
+              <div className="flex justify-end">
+                <Button disabled={!activeRole || !roleDirty || roleSaving || roleLocked} onClick={saveRole}>
+                  {roleSaving ? "Saving…" : "Save role permissions"}
+                </Button>
+              </div>
+            </>
+          )}
+        </SectionCard>
+
+        <SectionCard title="Permission matrix" id="matrix">
+          <p className="text-sm text-[#5F6673]">Every permission the platform checks, and which role holds it. Change a role&apos;s permissions above.</p>
+          <div className="max-h-[70vh] overflow-auto rounded-xl border border-[#E8EBF0]">
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <caption className="sr-only">Permission matrix: permissions by role</caption>
+              <thead className="sticky top-0 bg-white">
+                <tr>
+                  <th scope="col" className="p-2 text-xs font-bold text-[#5F6673]">
+                    Permission
+                  </th>
+                  {roles.map((r) => (
+                    <th key={r.name} scope="col" className="whitespace-nowrap p-2 text-center text-xs font-bold text-[#5F6673]">
+                      {r.name}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {allPerms.map((p) => (
+                  <tr key={p} className="border-t border-[#E8EBF0]">
+                    <th scope="row" className="p-2 font-medium">
+                      {PERMISSION_LABELS[p] ?? p}
+                    </th>
+                    {roles.map((r) => {
+                      const has = (r.permissions || []).includes(p);
+                      return (
+                        <td key={r.name} className="p-2 text-center">
+                          {has ? <Check className="mx-auto h-4 w-4 text-[#1D8A4E]" aria-label="Yes" /> : <span className="text-[#8A93A3]" aria-label="No">–</span>}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </SectionCard>
+
+        <section id="people" aria-labelledby="people-h" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="people-h" className="text-base font-bold text-[#00214F]">
+              People
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="prim-role" className="text-sm font-medium">
+                Primary role
+              </label>
+              <select id="prim-role" className="h-9 rounded-lg border border-input bg-white px-2 text-sm" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as any)}>
+                {primaryRoleOptions.map((r) => (
+                  <option key={r} value={r}>
+                    {r === "ALL" ? "All roles" : roleName(r)}
+                  </option>
+                ))}
+              </select>
+              <Button variant="outline" size="sm" onClick={refreshUsers} disabled={usersLoading}>
+                {usersLoading ? "Refreshing…" : "Refresh"}
+              </Button>
             </div>
           </div>
-        </TabsContent>
-      </Tabs>
+          <div className="flex items-center gap-2">
+            <Label htmlFor="user-q" className="sr-only">
+              Search users
+            </Label>
+            <Input id="user-q" value={userQ} onChange={(e) => setUserQ(e.target.value)} placeholder="Search name or email" />
+          </div>
+          <DataTable caption="People and their roles" rows={filteredUsers} columns={userCols} rowKey={(u) => u.id} loading={usersLoading && !users.length} empty={<EmptyState title="No users" />} />
+        </section>
+      </SettingsLayout>
 
       {/* Create Role Dialog */}
       <Dialog open={creating} onOpenChange={setCreating}>
@@ -702,7 +680,7 @@ function AccessInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreating(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setCreating(false)}>Cancel</Button>
             <Button className="bg-brand-blue text-white" onClick={createRole}>Create</Button>
           </DialogFooter>
         </DialogContent>
@@ -756,7 +734,7 @@ function AccessInner() {
             </div>
 
             <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setOvOpen(false)}>Close</Button>
+              <Button type="button" variant="outline" onClick={() => setOvOpen(false)}>Cancel</Button>
               <Button
                 className="bg-brand-blue text-white"
                 onClick={saveOverrides}
@@ -804,7 +782,7 @@ function AccessInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAttachOpen(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setAttachOpen(false)}>Cancel</Button>
             <Button
               className="bg-brand-blue text-white"
               onClick={doAttach}
@@ -847,7 +825,7 @@ function AccessInner() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setChangeOpen(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setChangeOpen(false)}>Cancel</Button>
             <Button
               className="bg-brand-blue text-white"
               onClick={doChangeRole}

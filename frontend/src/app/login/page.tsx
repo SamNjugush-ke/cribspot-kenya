@@ -16,11 +16,11 @@ function dashboardFor(role: Role) {
     case "SUPER_ADMIN":
       return "/dashboard/super";
     case "ADMIN":
-      return "/dashboard/admin";
+      return "/dashboard/super";
     case "LISTER":
       return "/dashboard/lister";
     case "RENTER":
-      return "/dashboard/renter";
+      return "/dashboard/customer";
     case "AGENT":
       return "/dashboard/agent";
     case "EDITOR":
@@ -115,6 +115,7 @@ function LoginInner() {
       } else {
         const me = await apiGet<{ user: any }>("/api/auth/me");
         if (me.ok && me.data?.user) localStorage.setItem("rk_user", JSON.stringify(me.data.user));
+        window.dispatchEvent(new Event("rk:auth")); // the header follows sign-in at once
       }
 
       localStorage.setItem("rk_last_activity", String(Date.now()));
@@ -176,16 +177,18 @@ function LoginInner() {
 
           <form onSubmit={onSubmit} className="space-y-4">
             <div>
-              <Label>Email</Label>
-              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              <Label htmlFor="login-email">Email</Label>
+              <Input id="login-email" autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
 
             <div>
-              <Label>Password</Label>
+              <Label htmlFor="login-password">Password</Label>
 
               {/* ✅ Password with eye toggle */}
               <div className="relative">
                 <Input
+                  id="login-password"
+                  autoComplete="current-password"
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

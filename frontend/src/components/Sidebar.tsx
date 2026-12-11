@@ -1,316 +1,200 @@
 "use client";
-
+// frontend/src/components/Sidebar.tsx — the dashboard navigation (W7e, A-65; approved design
+// docs/design/dashboards/). Menus per role come from components/dashboard/nav.ts (labels, BnB switch, console
+// permissions — unchanged logic). ≥ 1024 px: a 248 px sidebar (navy for the console, white for every other role)
+// with group headings, the active item marked aria-current="page", and the signed-in user at the bottom.
+// < 1024 px: a bottom tab bar (four role tabs plus More, which opens the full menu in a Sheet).
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { cn } from "@/lib/utils";
-import type { Role } from "@/types/user";
-import { useSocket } from "@/contexts/SocketProvider";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
 import {
-  LayoutDashboard,
-  FilePlus,
-  CreditCard,
-  Settings,
+  BarChart3,
+  BedDouble,
+  Bell,
+  BellRing,
+  Bookmark,
   Building2,
+  CalendarDays,
+  FileText,
+  HeadsetIcon,
+  Home,
+  ImageIcon,
+  InboxIcon,
+  Landmark,
+  LayoutDashboard,
+  Lock,
+  MessageSquare,
+  MonitorCog,
+  MoreHorizontal,
+  PenSquare,
+  Scale,
+  Settings,
+  Tv,
+  User,
   Users,
   Wallet,
-  BarChart3,
-  Home,
-  Bookmark,
-  MessageSquare,
-  UserCog,
-  ListChecks,
-  PenSquare,
-  PackagePlus,
-  Receipt,
-  Lock,
-  PieChart,
-  Tv,
-  HeadsetIcon,
-  InboxIcon,
-  ChevronDown,
-  ImageIcon,
-  MonitorCog,
-  X,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { roleName } from "@/lib/routes";
+import { apiGet } from "@/lib/api";
+import { useBnbEnabled } from "@/lib/hostStays";
+import { useSessionUser } from "@/lib/session";
+import { useSocket } from "@/contexts/SocketProvider";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { MSG, activeHref, flatNav, phoneTabs, visibleNav, type NavGroup, type NavIcon, type NavItem, type Role } from "@/components/dashboard/nav";
 
-type Item = {
-  label: string;
-  href?: string;
-  icon?: React.ComponentType<{ className?: string }>;
-  children?: Item[];
+const ICONS: Record<NavIcon, ComponentType<{ className?: string }>> = {
+  overview: LayoutDashboard, trips: CalendarDays, saved: Bookmark, messages: MessageSquare, bell: Bell, alerts: BellRing,
+  support: HeadsetIcon, settings: Settings, rentals: Home, stays: BedDouble, money: Wallet, you: User, users: Users, lock: Lock,
+  listing: Building2, calendar: CalendarDays, scale: Scale, finance: Landmark, content: FileText, insights: BarChart3,
+  platform: MonitorCog, broadcast: Tv, posts: PenSquare, media: ImageIcon, comments: MessageSquare, inbox: InboxIcon,
 };
 
-const MSG = {
-  HUB: "/dashboard/messages",
-  LEADS: "/dashboard/messages/leads",
-  SUPPORT: "/dashboard/messages/support",
-  BROADCASTS: "/dashboard/messages/broadcasts",
-};
-
-const navByRole: Record<Role, Item[]> = {
-  SUPER_ADMIN: [
-    { label: "Overview", href: "/dashboard/super", icon: LayoutDashboard },
-    { label: "Users", href: "/dashboard/super/users", icon: Users },
-    { label: "Listings", href: "/dashboard/super/listings", icon: Building2 },
-    { label: "Payments", href: "/dashboard/super/payments", icon: Wallet },
-    { label: "Plans", href: "/dashboard/super/plans", icon: PackagePlus },
-    { label: "Subscriptions", href: "/dashboard/super/subscriptions", icon: Receipt },
-    { label: "Reports", href: "/dashboard/super/reports", icon: BarChart3 },
-    { label: "Analytics", href: "/dashboard/super/analytics", icon: PieChart },
-    { label: "Access Control", href: "/dashboard/super/access", icon: Lock },
-    { label: "Inbox", href: MSG.HUB, icon: InboxIcon },
-    { label: "Broadcasts", href: MSG.BROADCASTS, icon: Tv },
-    { label: "Support", href: MSG.SUPPORT, icon: HeadsetIcon },
-    { label: "Settings", href: "/dashboard/super/settings", icon: Settings },
-    { label: "Audit Log", href: "/dashboard/super/audit", icon: MonitorCog },
-  ],
-  ADMIN: [
-    { label: "Overview", href: "/dashboard/admin", icon: LayoutDashboard },
-    { label: "Listings", href: "/dashboard/admin/listings", icon: Building2 },
-    { label: "Users", href: "/dashboard/admin/users", icon: Users },
-    { label: "Payments", href: "/dashboard/admin/payments", icon: Wallet },
-    { label: "Subscriptions", href: "/dashboard/admin/subscriptions", icon: Receipt },
-    {
-      label: "Blogs",
-      icon: PenSquare,
-      children: [
-        { label: "All Posts", href: "/dashboard/admin/blogs" },
-        { label: "Add Post", href: "/dashboard/admin/blog-editor" },
-        { label: "Categories", href: "/dashboard/admin/categories" },
-        { label: "Tags", href: "/dashboard/admin/tags" },
-      ],
-    },
-    { label: "Reports", href: "/dashboard/admin/reports", icon: BarChart3 },
-    { label: "Messages", href: MSG.HUB, icon: InboxIcon },
-    { label: "Broadcasts", href: MSG.BROADCASTS, icon: Tv },
-    { label: "Support", href: MSG.SUPPORT, icon: HeadsetIcon },
-    { label: "Settings", href: "/dashboard/admin/settings", icon: Settings },
-  ],
-  LISTER: [
-    { label: "Overview", href: "/dashboard/lister", icon: LayoutDashboard },
-    { label: "My Listings", href: "/dashboard/lister/listings", icon: Home },
-    { label: "Add Listing", href: "/dashboard/lister/list", icon: FilePlus },
-    { label: "Billing", href: "/dashboard/lister/billing", icon: CreditCard },
-    { label: "Messages", href: MSG.HUB, icon: InboxIcon },
-    { label: "Support", href: MSG.SUPPORT, icon: HeadsetIcon },
-    { label: "Settings", href: "/dashboard/lister/settings", icon: Settings },
-    { label: "Profile", href: "/dashboard/profile", icon: UserCog },
-  ],
-  RENTER: [
-    { label: "Overview", href: "/dashboard/renter", icon: LayoutDashboard },
-    { label: "Saved", href: "/dashboard/renter/saved", icon: Bookmark },
-    { label: "Messages", href: MSG.HUB, icon: InboxIcon },
-    { label: "Settings", href: "/dashboard/renter/settings", icon: Settings },
-    { label: "Profile", href: "/dashboard/profile", icon: UserCog },
-  ],
-  AGENT: [
-    { label: "Overview", href: "/dashboard/agent", icon: LayoutDashboard },
-    { label: "Pipeline", href: "/dashboard/agent/pipeline", icon: ListChecks },
-    { label: "Leads", href: MSG.LEADS, icon: Users },
-    { label: "Inbox", href: MSG.HUB, icon: InboxIcon },
-    { label: "Support", href: MSG.SUPPORT, icon: HeadsetIcon },
-    { label: "Settings", href: "/dashboard/agent/settings", icon: Settings },
-    { label: "Profile", href: "/dashboard/profile", icon: UserCog },
-  ],
-  EDITOR: [
-    { label: "Overview", href: "/dashboard/editor", icon: LayoutDashboard },
-    {
-      label: "Posts",
-      icon: PenSquare,
-      children: [
-        { label: "All Posts", href: "/dashboard/editor/blogs" },
-        { label: "Add Post", href: "/dashboard/editor/blog-editor" },
-        { label: "Categories", href: "/dashboard/editor/categories" },
-        { label: "Tags", href: "/dashboard/editor/tags" },
-      ],
-    },
-    {
-      label: "Media",
-      icon: ImageIcon,
-      children: [
-        { label: "Library", href: "/dashboard/editor/media" },
-        { label: "Add Media File", href: "/dashboard/editor/media/new" },
-      ],
-    },
-    { label: "Comments", href: "/dashboard/editor/comments", icon: MessageSquare },
-    { label: "Messages", href: MSG.HUB, icon: InboxIcon },
-    { label: "Settings", href: "/dashboard/editor/settings", icon: Settings },
-    { label: "Profile", href: "/dashboard/profile", icon: UserCog },
-  ],
-};
-
-type SidebarProps = {
-  role: Role;
-  mobileOpen?: boolean;
-  onMobileClose?: () => void;
-};
-
-function roleLabel(role: Role) {
-  return role.replaceAll("_", " ");
+/** The signed-in staff member's effective permissions (GET /auth/me/permissions, from the database). */
+function useMyPermissions(role: Role) {
+  const [p, setP] = useState<{ all: boolean; list: string[] } | null>(null);
+  useEffect(() => {
+    if (role !== "ADMIN" && role !== "SUPER_ADMIN") return;
+    apiGet<{ all: boolean; permissions: string[] }>("/auth/me/permissions").then((r) =>
+      setP(r.ok && r.data ? { all: !!r.data.all || role === "SUPER_ADMIN", list: r.data.permissions ?? [] } : { all: false, list: [] })
+    );
+  }, [role]);
+  return p;
 }
 
-export default function Sidebar({
-  role,
-  mobileOpen = false,
-  onMobileClose,
-}: SidebarProps) {
-  const pathname = usePathname();
-  const { unread } = useSocket();
-  const items = navByRole[role] || [];
+/** The role's visible menu, its phone tabs and the active item (shared by the sidebar, the tabs and the palette). */
+export function useDashNav(role: Role) {
+  const pathname = usePathname() || "";
+  const bnbOn = useBnbEnabled() === true;
+  const perms = useMyPermissions(role);
+  return useMemo(() => {
+    const access = { role, bnbOn, perms };
+    const groups = visibleNav(access);
+    const items = flatNav(groups);
+    return { groups, items, tabs: phoneTabs(access), active: activeHref(items, pathname), perms };
+  }, [role, bnbOn, perms, pathname]);
+}
 
-  const autoOpenMenus = useMemo(() => {
-    const map: Record<string, boolean> = {};
-    for (const item of items) {
-      if (item.children?.some((child) => pathname === child.href)) {
-        map[item.label] = true;
-      }
-    }
-    return map;
-  }, [items, pathname]);
+const isConsole = (role: Role) => role === "SUPER_ADMIN" || role === "ADMIN";
 
-  const [openMenus, setOpenMenus] = useState<Record<string, boolean>>(autoOpenMenus);
+function initials(name?: string | null, email?: string | null) {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length) return ((parts[0][0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase();
+  return (email?.[0] || "U").toUpperCase();
+}
 
-  useEffect(() => {
-    setOpenMenus((prev) => ({ ...autoOpenMenus, ...prev }));
-  }, [autoOpenMenus]);
-
-  const toggleMenu = (label: string) => {
-    setOpenMenus((prev) => ({ ...prev, [label]: !prev[label] }));
-  };
-
-  const navContent = (
-    <>
-      <div className="flex h-16 items-center justify-between border-b px-4">
-        <div className="min-w-0">
-          <Link
-            href="/"
-            className="block truncate text-base font-bold text-brand-blue"
-            onClick={onMobileClose}
-          >
-            CribSpot Kenya
-          </Link>
-          <div className="text-xs text-gray-500 truncate">{roleLabel(role)}</div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onMobileClose}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border text-gray-600 hover:bg-gray-50 md:hidden"
-          aria-label="Close navigation"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-        {items.map((item) => {
-          const active = pathname === item.href;
-          const Icon = item.icon;
-          const hasChildren = !!item.children?.length;
-          const isOpen = !!openMenus[item.label];
-
-          if (hasChildren) {
-            return (
-              <div key={item.label}>
-                <button
-                  type="button"
-                  onClick={() => toggleMenu(item.label)}
-                  className={cn(
-                    "flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm transition-colors",
-                    "text-gray-700 hover:bg-brand-gray"
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {Icon ? <Icon className="h-4 w-4 shrink-0" /> : null}
-                    <span className="truncate">{item.label}</span>
-                  </div>
-
-                  <ChevronDown
-                    className={cn(
-                      "h-4 w-4 shrink-0 transition-transform",
-                      isOpen ? "rotate-180" : "rotate-0"
-                    )}
-                  />
-                </button>
-
-                {isOpen && (
-                  <div className="mt-1 space-y-1 pl-4">
-                    {item.children!.map((child) => {
-                      const childActive = pathname === child.href;
-                      return (
-                        <Link
-                          key={child.href}
-                          href={child.href!}
-                          onClick={onMobileClose}
-                          className={cn(
-                            "block rounded-lg px-3 py-2 text-sm transition-colors",
-                            childActive
-                              ? "bg-brand-blue/10 font-medium text-brand-blue"
-                              : "text-gray-600 hover:bg-brand-gray"
-                          )}
-                        >
-                          {child.label}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          }
-
-          return (
-            <Link
-              key={item.href}
-              href={item.href!}
-              onClick={onMobileClose}
-              className={cn(
-                "relative flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm transition-colors",
-                active
-                  ? "bg-brand-blue/10 font-medium text-brand-blue"
-                  : "text-gray-700 hover:bg-brand-gray"
-              )}
-            >
-              {Icon ? <Icon className="h-4 w-4 shrink-0" /> : null}
-              <span className="truncate">{item.label}</span>
-
-              {item.href === MSG.HUB && unread > 0 && (
-                <span className="ml-auto inline-flex min-w-[1.5rem] items-center justify-center rounded-full bg-red-600 px-2 py-0.5 text-xs text-white">
-                  {unread}
-                </span>
-              )}
-            </Link>
-          );
-        })}
-      </nav>
-    </>
-  );
-
+function NavList({ groups, active, dark, unread, onNavigate }: { groups: NavGroup[]; active: string | null; dark: boolean; unread: number; onNavigate?: () => void }) {
   return (
-    <>
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r bg-white md:flex md:flex-col">
-        {navContent}
-      </aside>
+    <div className="flex flex-col gap-px">
+      {groups.map((g, gi) => (
+        <div key={g.heading ?? `g${gi}`} className="flex flex-col gap-px">
+          {g.heading ? <span className={cn("px-3 pb-1 pt-3 text-xs font-bold", dark ? "text-[#9FB3CF]" : "text-[#5F6673]")}>{g.heading}</span> : null}
+          {g.items.map((it) => {
+            const on = active === it.href;
+            const Icon = it.icon ? ICONS[it.icon] : null;
+            const showUnread = it.href === MSG.HUB && unread > 0;
+            return (
+              <Link
+                key={it.href + it.label}
+                href={it.href}
+                onClick={onNavigate}
+                aria-current={on ? "page" : undefined}
+                className={cn(
+                  "dash-focus flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-sm",
+                  dark
+                    ? on
+                      ? "bg-white/[.14] font-bold text-white"
+                      : "font-medium text-white hover:bg-white/[.08]"
+                    : on
+                      ? "bg-[#EAF3FE] font-bold text-[#004AAD]"
+                      : "font-medium text-[#1E1E1E] hover:bg-[#F4F6F9]"
+                )}
+              >
+                {Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden /> : <span className="w-4 shrink-0" aria-hidden />}
+                <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                {showUnread ? (
+                  <span className="rounded-full bg-[#EAF3FE] px-2 py-px text-xs font-bold text-[#004AAD]" data-testid="unread-badge">
+                    {unread}
+                    <span className="sr-only"> unread</span>
+                  </span>
+                ) : null}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
 
-      <div
-        className={cn(
-          "fixed inset-0 z-40 bg-black/40 transition-opacity md:hidden",
-          mobileOpen ? "opacity-100" : "pointer-events-none opacity-0"
-        )}
-        onClick={onMobileClose}
-        aria-hidden="true"
-      />
+/** Desktop sidebar (≥ 1024 px). */
+export default function Sidebar({ role }: { role: Role }) {
+  const { groups, active } = useDashNav(role);
+  const { unread } = useSocket();
+  const user = useSessionUser();
+  const dark = isConsole(role);
+  return (
+    <aside className={cn("sticky top-0 hidden h-screen w-[248px] shrink-0 flex-col px-3 py-[18px] lg:flex", dark ? "bg-[#00214F] text-white" : "border-r border-[#E8EBF0] bg-white")}>
+      <Link href="/" className="dash-focus mb-2 flex items-center rounded-md px-2 pb-3 pt-1" aria-label="CribSpot Kenya home">
+        <Image src="/logo.svg" alt="" width={108} height={36} className={cn("h-9 w-auto", dark && "brightness-0 invert")} />
+      </Link>
+      <nav aria-label="Dashboard" className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
+        <NavList groups={groups} active={active} dark={dark} unread={unread} />
+      </nav>
+      <div className={cn("mt-3 flex items-center gap-2.5 border-t px-2 pt-3", dark ? "border-white/15" : "border-[#E8EBF0]")}>
+        <span className="grid h-[34px] w-[34px] flex-none place-items-center rounded-full bg-[#EAF3FE] text-xs font-extrabold text-[#004AAD]" aria-hidden>
+          {initials(user?.name, user?.email)}
+        </span>
+        <span className="flex min-w-0 flex-col">
+          <strong className={cn("truncate text-[13px]", dark ? "text-white" : "text-[#1E1E1E]")}>{user?.name || user?.email || "Signed in"}</strong>
+          <span className={cn("text-xs", dark ? "text-[#9FB3CF]" : "text-[#5F6673]")}>{roleName(role)}</span>
+        </span>
+      </div>
+    </aside>
+  );
+}
 
-      <aside
-        className={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-[86vw] max-w-[320px] flex-col border-r bg-white shadow-xl transition-transform md:hidden",
-          mobileOpen ? "translate-x-0" : "-translate-x-full"
-        )}
-        aria-hidden={!mobileOpen}
-      >
-        {navContent}
-      </aside>
-    </>
+/** Phone and tablet (< 1024 px): four role tabs plus More (the full menu in a Sheet). */
+export function DashTabs({ role }: { role: Role }) {
+  const { groups, tabs, active } = useDashNav(role);
+  const { unread } = useSocket();
+  const [open, setOpen] = useState(false);
+  const pathname = usePathname();
+  useEffect(() => setOpen(false), [pathname]);
+  const tabActive = (t: NavItem) => active === t.href;
+  const moreActive = !!active && !tabs.some(tabActive);
+  return (
+    <nav aria-label="Dashboard" className="dash-tabs fixed inset-x-0 bottom-0 z-40 flex border-t border-[#E8EBF0] bg-white px-1 pt-2 lg:hidden">
+      {tabs.map((t) => {
+        const Icon = t.icon ? ICONS[t.icon] : LayoutDashboard;
+        return (
+          <Link
+            key={t.href}
+            href={t.href}
+            aria-current={tabActive(t) ? "page" : undefined}
+            className={cn("dash-focus relative flex min-w-0 flex-1 flex-col items-center gap-[3px] rounded-lg py-1 text-[11px] font-semibold", tabActive(t) ? "text-[#004AAD]" : "text-[#4A5160]")}
+          >
+            <Icon className="h-5 w-5" aria-hidden />
+            <span className="max-w-full truncate px-1">{t.tab ?? t.label}</span>
+            {t.href === MSG.HUB && unread > 0 ? <span className="absolute right-[calc(50%-18px)] top-0 h-2 w-2 rounded-full bg-[#D62828]" aria-label={`${unread} unread`} /> : null}
+          </Link>
+        );
+      })}
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetTrigger asChild>
+          <button type="button" className={cn("dash-focus flex min-w-0 flex-1 flex-col items-center gap-[3px] rounded-lg py-1 text-[11px] font-semibold", moreActive ? "text-[#004AAD]" : "text-[#4A5160]")} aria-label="More: the full menu">
+            <MoreHorizontal className="h-5 w-5" aria-hidden />
+            More
+          </button>
+        </SheetTrigger>
+        <SheetContent side="right" className="dash-font flex w-[86%] max-w-xs flex-col overflow-y-auto p-4">
+          <SheetTitle className="dash-display px-2 text-xl text-[#00214F]">Menu</SheetTitle>
+          <nav aria-label="Full menu" className="mt-2">
+            <NavList groups={groups} active={active} dark={false} unread={unread} onNavigate={() => setOpen(false)} />
+          </nav>
+        </SheetContent>
+      </Sheet>
+    </nav>
   );
 }

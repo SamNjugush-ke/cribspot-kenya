@@ -1,274 +1,182 @@
 'use client';
-
+// frontend/src/components/Header.tsx — the public site header (W4-B2, §18; rebuilt in W7d, A-64, to the approved
+// landing design, docs/design/landing/): white, sticky, blurred; the logo; the service pill switch Rentals ·
+// BnB Stays · For Sale ("Soon" while FOR_SALE_ENABLED is off) with the current service filled blue and
+// aria-current="page"; Log in (or the account menu); the primary button "List your property", or "Host your
+// place" on BnB Stays pages. Below 1024 px: the logo and a menu button opening a Sheet (as on the hub).
+// Every public page except the hub ("/" has its own header over the photos).
 import Link from 'next/link';
 import Image from 'next/image';
-import { useEffect, useMemo, useState } from 'react';
-import { useRouter, usePathname } from 'next/navigation';
-import { Menu, X, LayoutDashboard, LogOut, User as UserIcon } from 'lucide-react';
-
-type MinimalUser = { id: string; name?: string; email?: string; role?: string };
-
-const AUTH_EVENT = 'rk:auth';
-
-function dashboardFor(role?: string) {
-  const r = String(role || '').toUpperCase();
-  if (r === 'SUPER_ADMIN') return '/dashboard/super';
-  if (r === 'ADMIN') return '/dashboard/admin';
-  if (r === 'EDITOR') return '/dashboard/editor';
-  if (r === 'AGENT') return '/dashboard/agent';
-  if (r === 'LISTER') return '/dashboard/lister';
-  if (r === 'RENTER') return '/dashboard/renter';
-  return '/dashboard';
-}
-
-function readUser(): MinimalUser | null {
-  if (typeof window === 'undefined') return null;
-  const raw = localStorage.getItem('rk_user');
-  try {
-    return raw ? (JSON.parse(raw) as MinimalUser) : null;
-  } catch {
-    return null;
-  }
-}
-
-function notifyAuthChanged() {
-  window.dispatchEvent(new Event(AUTH_EVENT));
-  window.dispatchEvent(new Event('storage'));
-}
+import { usePathname, useRouter } from 'next/navigation';
+import { ChevronDown, HelpCircle, LayoutDashboard, LogOut, Menu, MessageSquare } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { ROUTES, roleName, workspaceFor } from '@/lib/routes';
+import { useSessionUser, signOut } from '@/lib/session';
+import { FOR_SALE_ENABLED } from '@/lib/services';
+import { listHrefFor } from '@/components/landing/ListYourPlaceLink';
+import { hubDisplay, hubText } from '@/components/hub/fonts';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 
 function initials(name?: string, email?: string) {
-  const clean = (name || '').trim();
-  if (clean) {
-    const parts = clean.split(/\s+/);
-    const a = parts[0]?.[0] ?? '';
-    const b = parts[1]?.[0] ?? '';
-    return (a + b || a).toUpperCase();
-  }
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length) return ((parts[0][0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase();
   return (email?.[0] || 'A').toUpperCase();
 }
 
+function Soon() {
+  return (
+    <Badge className="rounded-full border-transparent bg-brand-red px-[7px] py-px text-[11px] font-bold text-white shadow-none hover:bg-brand-red">
+      Soon<span className="sr-only"> (coming soon)</span>
+    </Badge>
+  );
+}
+
+const SERVICES = [
+  { href: ROUTES.rentals, label: 'Rentals', match: ['/browse', '/rentals', '/properties', '/counties', '/areas', '/featured'], soon: false },
+  { href: ROUTES.stays ?? '/stays', label: 'BnB Stays', match: ['/stays'], soon: false },
+  { href: ROUTES.sale, label: 'For Sale', match: ['/sale'], soon: !FOR_SALE_ENABLED },
+];
+
 export function Header() {
   const router = useRouter();
-  const pathname = usePathname();
-  const [user, setUser] = useState<MinimalUser | null>(null);
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  useEffect(() => {
-    const sync = () => setUser(readUser());
-
-    sync();
-
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'rk_user' || e.key === 'rk_token') sync();
-    };
-
-    const onAuth = () => sync();
-    const onFocus = () => sync();
-
-    window.addEventListener('storage', onStorage);
-    window.addEventListener(AUTH_EVENT, onAuth as EventListener);
-    window.addEventListener('focus', onFocus);
-
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener(AUTH_EVENT, onAuth as EventListener);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, []);
-
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
-
-  const displayName = useMemo(() => {
-    if (!user) return '';
-    return user.name?.trim() || user.email?.split('@')?.[0] || 'Account';
-  }, [user]);
-
-  const isLister = String(user?.role || '').toUpperCase() === 'LISTER';
-
-  const logout = () => {
-    localStorage.removeItem('rk_token');
-    localStorage.removeItem('rk_user');
-
-    localStorage.removeItem('rk_token_impersonator');
-    localStorage.removeItem('rk_impersonated_user');
-    localStorage.removeItem('rk_impersonator_user');
-
-    localStorage.removeItem('rk_impersonator_token');
-    localStorage.removeItem('rk_impersonating');
-
-    localStorage.removeItem('rk_last_activity');
-    localStorage.removeItem('rk_last_me_check');
-
-    notifyAuthChanged();
-    setMobileOpen(false);
-    router.replace('/login');
-  };
-
-  const handleListProperty = () => {
-    setMobileOpen(false);
-    if (isLister) {
-      router.push('/dashboard/lister/list');
-      return;
-    }
-    router.push('/list-property');
-  };
-
-  const goDashboard = () => {
-    setMobileOpen(false);
-    router.push(dashboardFor(user?.role));
+  const pathname = usePathname() || '/';
+  const user = useSessionUser();
+  const onStays = pathname === '/stays' || pathname.startsWith('/stays/');
+  const primary = { href: listHrefFor(user?.role, onStays ? 'stays' : 'rentals'), label: onStays ? 'Host your place' : 'List your property' };
+  const active = (match: string[]) => match.some((m) => pathname === m || pathname.startsWith(m + '/'));
+  const name = user?.name?.trim() || user?.email?.split('@')[0] || 'Account';
+  const doSignOut = () => {
+    signOut();
+    router.replace(ROUTES.login);
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div className="container">
-        <div className="flex h-14 items-center justify-between gap-3 sm:h-16">
-          <Link href="/" className="flex min-w-0 items-center gap-2">
-            <Image
-              src="/logo.svg"
-              alt="CribSpot Kenya"
-              width={140}
-              height={34}
-              priority
-              className="h-auto w-[116px] sm:w-[136px]"
-            />
+    <header className={cn('site-header sticky top-0 z-40 border-b border-[#ECEEF1] bg-white/[.92] backdrop-blur-[10px]', hubDisplay.variable, hubText.className)}>
+      <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-3 px-4 py-2.5 md:px-6 lg:py-3.5">
+        <Link href="/" className="lp-focus flex shrink-0 items-center rounded-md" aria-label="CribSpot Kenya home">
+          <Image src="/logo.svg" alt="" width={120} height={40} priority className="h-9 w-auto lg:h-10" />
+        </Link>
+
+        <nav aria-label="Services" className="hidden gap-1 rounded-full bg-[#F4F4F4] p-1 lg:flex">
+          {SERVICES.map((s) => {
+            const on = active(s.match);
+            return (
+              <Link
+                key={s.label}
+                href={s.href}
+                aria-current={on ? 'page' : undefined}
+                className={cn('lp-focus flex items-center gap-1.5 rounded-full px-4 py-2 text-sm', on ? 'bg-brand-blue font-bold text-white' : 'font-semibold text-[#1E1E1E] hover:bg-white')}
+              >
+                {s.label}
+                {s.soon ? <Soon /> : null}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="hidden items-center gap-2 lg:flex">
+          {user ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger className="lp-focus inline-flex items-center gap-2 rounded-full border py-1 pl-1 pr-2 text-sm hover:bg-secondary" aria-label="Account menu">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-brand-blue text-xs font-semibold text-white">{initials(user.name, user.email)}</span>
+                <span className="max-w-[9rem] truncate">{name}</span>
+                <ChevronDown className="h-4 w-4 text-muted-foreground" aria-hidden />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel className="font-normal">
+                  <div className="truncate text-sm font-medium">{name}</div>
+                  <div className="text-xs text-muted-foreground">{roleName(user.role)}</div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => router.push(workspaceFor(user.role))}>
+                  <LayoutDashboard className="mr-2 h-4 w-4" aria-hidden /> My workspace
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => router.push(ROUTES.messages)}>
+                  <MessageSquare className="mr-2 h-4 w-4" aria-hidden /> Messages
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={doSignOut}>
+                  <LogOut className="mr-2 h-4 w-4" aria-hidden /> Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Link href={ROUTES.login} className="lp-focus rounded-[10px] px-3.5 py-2.5 text-sm font-semibold text-[#1E1E1E] hover:bg-[#F4F4F4]">
+              Log in
+            </Link>
+          )}
+          <Link href={primary.href} className="lp-focus rounded-[10px] bg-brand-blue px-4 py-2.5 text-sm font-bold text-white hover:bg-[#003a8a]">
+            {primary.label}
           </Link>
-
-          <div className="hidden items-center gap-3 md:flex">
-            <button
-              onClick={handleListProperty}
-              className="rounded-xl border border-brand-blue px-4 py-2 text-sm font-medium text-brand-blue transition hover:bg-brand-blue hover:text-white"
-            >
-              List Property
-            </button>
-
-            {user ? (
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-blue text-xs font-semibold text-white">
-                    {initials(user.name, user.email)}
-                  </div>
-                  <div className="max-w-[160px] truncate text-sm font-medium text-slate-800">
-                    {displayName}
-                  </div>
-                </div>
-
-                <button
-                  className="rounded-xl px-3 py-2 text-sm font-medium text-brand-blue hover:bg-blue-50"
-                  onClick={goDashboard}
-                >
-                  Dashboard
-                </button>
-
-                <button
-                  className="rounded-xl px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
-                  onClick={logout}
-                >
-                  Logout
-                </button>
-              </div>
-            ) : (
-              <>
-                <Link
-                  href="/signup"
-                  className="rounded-xl bg-brand-blue px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-red"
-                >
-                  Sign Up
-                </Link>
-                <Link
-                  href="/login"
-                  className="rounded-xl bg-brand-blue px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-red"
-                >
-                  Login
-                </Link>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 md:hidden">
-            <button
-              onClick={handleListProperty}
-              className="rounded-lg border border-brand-blue px-3 py-2 text-xs font-semibold text-brand-blue transition hover:bg-brand-blue hover:text-white"
-            >
-              List
-            </button>
-
-            <button
-              type="button"
-              aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
-              aria-expanded={mobileOpen}
-              onClick={() => setMobileOpen((v) => !v)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50"
-            >
-              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            </button>
-          </div>
         </div>
 
-        {mobileOpen && (
-          <div className="border-t border-slate-200 py-3 md:hidden">
-            {user ? (
-              <div className="mb-3 flex items-center gap-3 rounded-2xl bg-slate-50 px-3 py-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-blue text-sm font-semibold text-white">
-                  {initials(user.name, user.email)}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-900">{displayName}</p>
-                  <p className="truncate text-xs text-slate-500">{user.email}</p>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="grid gap-2">
+        <Sheet>
+          <SheetTrigger asChild>
+            <button type="button" aria-label="Open menu" className="lp-focus grid h-11 w-11 place-items-center rounded-xl border border-[#E2E5EA] text-[#1E1E1E] lg:hidden">
+              <Menu className="h-5 w-5" aria-hidden />
+            </button>
+          </SheetTrigger>
+          <SheetContent side="right" className={cn(hubText.className, 'w-[82%] max-w-xs')}>
+            <SheetTitle className={cn(hubDisplay.className, 'text-xl font-extrabold')}>Menu</SheetTitle>
+            <nav aria-label="Services" className="mt-4 flex flex-col gap-1">
+              {SERVICES.map((s) => (
+                <SheetClose asChild key={s.label}>
+                  <Link
+                    href={s.href}
+                    aria-current={active(s.match) ? 'page' : undefined}
+                    className={cn('flex items-center gap-2 rounded-lg px-3 py-3 text-base font-semibold', active(s.match) ? 'bg-[#EAF3FE] text-brand-blue' : 'text-[#1E1E1E] hover:bg-secondary')}
+                  >
+                    {s.label}
+                    {s.soon ? <Soon /> : null}
+                  </Link>
+                </SheetClose>
+              ))}
+              <SheetClose asChild>
+                <Link href={ROUTES.help} className="flex items-center gap-2 rounded-lg px-3 py-3 text-base text-[#1E1E1E] hover:bg-secondary">
+                  <HelpCircle className="h-5 w-5 text-brand-blue" aria-hidden /> Help
+                </Link>
+              </SheetClose>
+            </nav>
+            <div className="mt-6 flex flex-col gap-2 border-t pt-6">
               {user ? (
                 <>
-                  <button
-                    onClick={goDashboard}
-                    className="flex items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-slate-800 hover:bg-slate-50"
-                  >
-                    <LayoutDashboard className="h-4 w-4" />
-                    Dashboard
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setMobileOpen(false);
-                      router.push('/profile');
-                    }}
-                    className="flex items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-slate-800 hover:bg-slate-50"
-                  >
-                    <UserIcon className="h-4 w-4" />
-                    Profile
-                  </button>
-
-                  <button
-                    onClick={logout}
-                    className="flex items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-red-600 hover:bg-red-50"
-                  >
-                    <LogOut className="h-4 w-4" />
-                    Logout
-                  </button>
+                  <p className="px-1 text-sm text-[#4A5160]">
+                    Signed in as <span className="font-medium text-[#1E1E1E]">{name}</span> · {roleName(user.role)}
+                  </p>
+                  <SheetClose asChild>
+                    <Button asChild variant="outline" className="w-full">
+                      <Link href={workspaceFor(user.role)}>My workspace</Link>
+                    </Button>
+                  </SheetClose>
+                  <Button type="button" variant="ghost" className="w-full" onClick={doSignOut}>
+                    Sign out
+                  </Button>
                 </>
               ) : (
-                <>
-                  <Link
-                    href="/signup"
-                    className="rounded-xl bg-brand-blue px-4 py-3 text-center text-sm font-semibold text-white transition hover:bg-brand-red"
-                  >
-                    Sign Up
-                  </Link>
-                  <Link
-                    href="/login"
-                    className="rounded-xl border border-brand-blue px-4 py-3 text-center text-sm font-semibold text-brand-blue transition hover:bg-blue-50"
-                  >
-                    Login
-                  </Link>
-                </>
+                <SheetClose asChild>
+                  <Button asChild variant="outline" className="w-full">
+                    <Link href={ROUTES.login}>Log in</Link>
+                  </Button>
+                </SheetClose>
               )}
+              <SheetClose asChild>
+                <Button asChild className="w-full">
+                  <Link href={primary.href}>{primary.label}</Link>
+                </Button>
+              </SheetClose>
             </div>
-          </div>
-        )}
+          </SheetContent>
+        </Sheet>
       </div>
     </header>
   );

@@ -1,4 +1,5 @@
 "use client";
+import { dateTimeLabel } from '@/lib/format';
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { OutputData } from "@editorjs/editorjs";
@@ -9,22 +10,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import {
-  Save,
-  Eye,
-  Image as ImageIcon,
-  Trash2,
-  RotateCcw,
-  CheckCircle2,
-  AlertTriangle,
-  Loader2,
-  Upload,
-  Globe,
-  PencilLine,
-} from "lucide-react";
+import { Save, Eye, Image as ImageIcon, Trash2, RotateCcw, CheckCircle2, AlertTriangle, Loader2, Upload, ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { Label } from "@/components/ui/label";
+import { FormSection, PageHeader, SideSticky, StatusPill } from "@/components/dashboard/blocks";
 
 import MediaPickerModal from "@/components/media/MediaPickerModal";
 import SearchMultiSelect, { SelectItem } from "@/components/ui/SearchMultiSelect";
+import { confirmAction } from "@/lib/feedback";
 
 /* ---------------- Types ---------------- */
 
@@ -84,7 +77,7 @@ const toKeywordString = (arr: string[]) => Array.from(new Set(arr.map((x) => x.t
 
 export default function BlogEditorPage() {
   return (
-    <Suspense fallback={<div className="p-6 text-sm text-gray-600">Loading editor…</div>}>
+    <Suspense fallback={<div className="p-6 text-sm text-[#5F6673]">Loading editor…</div>}>
       <BlogEditorInner />
     </Suspense>
   );
@@ -621,10 +614,10 @@ function BlogEditorInner() {
 
   const moveToTrash = async () => {
     if (!id) return;
-    if (!confirm("Move this post to Trash? (It will be unpublished)")) return;
+    if (!await confirmAction({ title: "Move this post to Trash?", description: "It will be unpublished. You can restore it from Trash.", confirmLabel: "Move to Trash", destructive: true })) return;
 
     try {
-      const res = await apiDelete(`/api/blogs/${id}`);
+      const res = await apiPost(`/api/blogs/${id}/trash`, {});
       if (!res.ok) throw new Error("Trash failed");
       toast.success("Moved to Trash");
       const b = await apiGet<Blog | null>(`/api/blogs/${id}`);
@@ -658,11 +651,11 @@ function BlogEditorInner() {
   const removeKeyword = (k: string) => setSeoKeywordsArr((prev) => prev.filter((x) => x !== k));
 
   const renderAutosaveBadge = () => {
-    if (!id) return <span className="text-xs text-gray-500">Autosave starts after you create the draft.</span>;
+    if (!id) return <span className="text-xs text-[#5F6673]">Autosave starts after you create the draft.</span>;
 
     if (autoState === "saving") {
       return (
-        <span className="inline-flex items-center gap-2 text-xs text-gray-600">
+        <span className="inline-flex items-center gap-2 text-xs text-[#5F6673]">
           <Loader2 className="h-4 w-4 animate-spin" /> Saving…
         </span>
       );
@@ -688,220 +681,222 @@ function BlogEditorInner() {
         </span>
       );
     }
-    return <span className="text-xs text-gray-500">{autoMsg || ""}</span>;
+    return <span className="text-xs text-[#5F6673]">{autoMsg || ""}</span>;
   };
 
   const renderSlugHint = () => {
     if (!slug.trim()) return null;
-    if (slugStatus === "checking") return <span className="text-xs text-gray-500">Checking slug…</span>;
+    if (slugStatus === "checking") return <span className="text-xs text-[#5F6673]">Checking slug…</span>;
     if (slugStatus === "available") return <span className="text-xs text-green-700">Slug available</span>;
     if (slugStatus === "taken") return <span className="text-xs text-red-700">Slug already taken</span>;
     if (slugStatus === "error") return <span className="text-xs text-amber-700">Could not verify slug</span>;
     return null;
   };
 
-  if (loading) return <div className="p-6 text-sm text-gray-600">Loading editor…</div>;
+  if (loading) return <div className="p-6 text-sm text-[#5F6673]" aria-busy="true">Loading editor…</div>;
+
+  // W7i (EditorPost board): what the post still needs before it is search-ready (same rule as the Posts list).
+  const seoFixes = [
+    seoTitle.trim().length >= 5 ? null : "Add a search title (at least 5 characters).",
+    seoDesc.trim().length >= 30 ? null : "Add a meta description: 120 to 160 characters reads best (at least 30).",
+  ].filter(Boolean) as string[];
 
   return (
-    <div className="p-6">
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">{id ? "Edit Blog Post" : "New Blog Post"}</h1>
-          <div className="mt-1">{renderAutosaveBadge()}</div>
+    <div className="space-y-5">
+      <Link href="/dashboard/editor/blogs" className="dash-focus inline-flex items-center gap-1 rounded text-sm font-semibold text-[#004AAD] hover:text-[#003a8a]">
+        <ArrowLeft className="h-4 w-4" aria-hidden /> All posts
+      </Link>
+      <PageHeader
+        title={id ? "Edit post" : "New post"}
+        description={title.trim() || "Write the article, then publish it from the panel on the right."}
+        actions={
+          <>
+            {id && (
+              <Button variant="outline" onClick={() => router.push(`/dashboard/editor/preview/${id}`)}>
+                <Eye className="mr-2 h-4 w-4" aria-hidden /> Preview
+              </Button>
+            )}
+            {id && !deletedAt && canDelete && (
+              <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" onClick={moveToTrash}>
+                <Trash2 className="mr-2 h-4 w-4" aria-hidden /> Trash
+              </Button>
+            )}
+            {id && !!deletedAt && canDelete && (
+              <Button variant="outline" onClick={restoreFromTrash}>
+                <RotateCcw className="mr-2 h-4 w-4" aria-hidden /> Restore
+              </Button>
+            )}
+          </>
+        }
+      />
 
-          {deletedAt && (
-            <div className="mt-2 text-xs text-red-700">
-              This post is in Trash (deletedAt: {new Date(deletedAt).toLocaleString()})
-            </div>
-          )}
-        </div>
+      {deletedAt && <p className="rounded-xl bg-[#FDECEC] px-3 py-2 text-sm text-[#B3261E]">This post is in Trash (since {dateTimeLabel(deletedAt)}).</p>}
+      {err && <p className="rounded-xl bg-[#FDECEC] px-3 py-2 text-sm text-[#B3261E]">{err}</p>}
 
-        <div className="flex flex-wrap gap-2">
-          {id && (
-            <Button variant="outline" onClick={() => router.push(`/dashboard/editor/preview/${id}`)}>
-              <Eye className="mr-2 h-4 w-4" /> Preview
-            </Button>
-          )}
-
-          <Button onClick={save} disabled={savingManual || initingEditor || slugStatus === "taken"}>
-            <Save className="mr-2 h-4 w-4" /> {savingManual ? "Saving…" : "Save"}
-          </Button>
-
-          {id && !deletedAt && canDelete && (
-            <Button variant="destructive" onClick={moveToTrash}>
-              <Trash2 className="mr-2 h-4 w-4" /> Trash
-            </Button>
-          )}
-
-          {id && !!deletedAt && canDelete && (
-            <Button variant="outline" onClick={restoreFromTrash}>
-              <RotateCcw className="mr-2 h-4 w-4" /> Restore
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {err && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="border rounded-xl bg-white p-4 lg:col-span-2">
-          <div className="space-y-3">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-5">
+          <FormSection id="post-basics" title="Post">
             <div>
-              <div className="mb-1 text-xs font-semibold text-gray-600">Title</div>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
+              <Label htmlFor="post-title">Title</Label>
+              <Input id="post-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
             </div>
-
             <div>
-              <div className="mb-1 text-xs font-semibold text-gray-600">Slug</div>
+              <Label htmlFor="post-slug">Slug</Label>
               <Input
+                id="post-slug"
                 value={slug}
                 onChange={(e) => {
                   setSlugTouched(true);
                   setSlug(slugify(e.target.value));
                 }}
                 placeholder="Slug"
+                aria-describedby="post-slug-hint"
               />
               <div className="mt-1">{renderSlugHint()}</div>
-              <div className="mt-1 text-xs text-gray-500">
-                Tip: keep it short. If you change the title, slug auto-updates until you edit it manually.
-              </div>
+              <p id="post-slug-hint" className="mt-1 text-xs text-[#5F6673]">
+                Keep it short. If you change the title, the slug follows it until you edit the slug yourself.
+              </p>
             </div>
-
             <div>
-              <div className="mb-1 text-xs font-semibold text-gray-600">Excerpt</div>
-              <Textarea value={excerpt} onChange={(e) => setExcerpt(e.target.value)} placeholder="Excerpt" />
+              <Label htmlFor="post-excerpt">Excerpt</Label>
+              <Textarea id="post-excerpt" value={excerpt} onChange={(e) => setExcerpt(e.target.value)} placeholder="Excerpt" />
             </div>
+          </FormSection>
 
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold text-gray-600">Content</div>
+          <section className="rounded-[18px] border border-[#E8EBF0] bg-white p-5" aria-labelledby="post-content">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="post-content" className="text-base font-bold text-[#00214F]">
+                Content
+              </h2>
               <Button variant="outline" size="sm" onClick={() => setInlinePickerOpen(true)} disabled={!editorRef.current}>
-                <ImageIcon className="mr-2 h-4 w-4" /> Insert from Media
+                <ImageIcon className="mr-2 h-4 w-4" aria-hidden /> Insert from Media
               </Button>
             </div>
-
-            <div className="border rounded-lg">
-              <div id={editorHolderId} className="min-h-[320px] p-3" />
+            <div className="mt-3 rounded-xl border border-[#E8EBF0]">
+              <div id={editorHolderId} className="min-h-[360px] p-3" />
             </div>
-
-            <div className="text-xs text-gray-500">
-              Tip: In the editor “+” menu, use <span className="font-medium">Media Library Image</span> to insert from your
-              library.
-            </div>
-          </div>
+            <p className="mt-2 text-xs text-[#5F6673]">
+              In the editor&apos;s &ldquo;+&rdquo; menu, use <span className="font-medium">Media Library Image</span> to insert an image from your library.
+            </p>
+          </section>
         </div>
 
-        <div className="space-y-6 border rounded-xl bg-white p-4">
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold">Cover image</span>
-              <Button size="sm" variant="outline" onClick={() => setCoverPickerOpen(true)}>
-                <ImageIcon className="mr-2 h-4 w-4" /> Choose
-              </Button>
+        <SideSticky>
+          <section className="rounded-[18px] border border-[#E8EBF0] bg-white p-5" aria-labelledby="post-publish">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="post-publish" className="text-base font-bold text-[#00214F]">
+                Publish
+              </h2>
+              {deletedAt ? <StatusPill tone="grey">Trash</StatusPill> : published ? <StatusPill tone="green">Published</StatusPill> : <StatusPill tone="amber">Draft</StatusPill>}
             </div>
-
-            {coverImage ? (
-              <img src={resolveUrl(coverImage)} alt="Cover" className="mt-2 h-40 w-full rounded-lg object-cover" />
-            ) : (
-              <div className="mt-2 text-xs text-gray-500">No cover selected.</div>
-            )}
-
-            {publishError && <div className="mt-2 text-xs text-red-700">{publishError}</div>}
-          </div>
-
-          <div className="rounded-xl border p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold">Status</div>
-                <div className="text-xs text-gray-500">
-                  {published ? (
-                    <span className="inline-flex items-center gap-1">
-                      <Globe className="h-3 w-3" /> Published
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1">
-                      <PencilLine className="h-3 w-3" /> Draft
-                    </span>
-                  )}
-                </div>
-                {!canPublish && <div className="mt-1 text-xs text-gray-500">You do not have permission to publish.</div>}
-                {!!deletedAt && <div className="mt-1 text-xs text-red-700">In Trash — restore to publish.</div>}
-              </div>
-
-              <div className="flex gap-2">
-                <Button size="sm" variant={published ? "outline" : "default"} disabled={!id || !canPublish || !!deletedAt} onClick={() => setPublishState(true)}>
-                  <Upload className="mr-2 h-4 w-4" /> Publish
+            <div className="mt-2" aria-live="polite">
+              {renderAutosaveBadge()}
+            </div>
+            {!canPublish && <p className="mt-2 text-xs text-[#5F6673]">You do not have permission to publish.</p>}
+            {!!deletedAt && <p className="mt-2 text-xs text-[#B3261E]">In Trash — restore to publish.</p>}
+            {publishError && <p className="mt-2 text-xs text-[#B3261E]">{publishError}</p>}
+            <div className="mt-3 flex flex-col gap-2">
+              <Button variant="outline" onClick={save} disabled={savingManual || initingEditor || slugStatus === "taken"}>
+                <Save className="mr-2 h-4 w-4" aria-hidden /> {savingManual ? "Saving…" : "Save"}
+              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant={published ? "outline" : "default"} disabled={!id || !canPublish || !!deletedAt} onClick={() => setPublishState(true)}>
+                  <Upload className="mr-2 h-4 w-4" aria-hidden /> Publish
                 </Button>
-                <Button size="sm" variant="outline" disabled={!id || !canPublish} onClick={() => setPublishState(false)}>
+                <Button variant="outline" disabled={!id || !canPublish} onClick={() => setPublishState(false)}>
                   Unpublish
                 </Button>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div className="space-y-2">
-            <div className="text-xs font-semibold">SEO</div>
-
-            <div>
-              <div className="mb-1 text-xs text-gray-600">SEO Title</div>
-              <Input value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} placeholder="Optional (defaults to title)" />
-            </div>
-
-            <div>
-              <div className="mb-1 text-xs text-gray-600">SEO Description</div>
-              <Textarea
-                value={seoDesc}
-                onChange={(e) => setSeoDesc(e.target.value)}
-                placeholder="Optional (defaults to excerpt)"
-                className="min-h-[90px]"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 text-xs text-gray-600">SEO Keywords</div>
-              <div className="mb-2 flex flex-wrap gap-2">
-                {seoKeywordsArr.length === 0 && <div className="text-xs text-gray-500">Add keywords like a CMS: type and press Enter.</div>}
-                {seoKeywordsArr.map((k) => (
-                  <span key={k} className="inline-flex items-center gap-2 rounded-full border bg-white px-3 py-1 text-xs">
-                    {k}
-                    <button type="button" onClick={() => removeKeyword(k)} className="text-gray-500 hover:text-gray-900" aria-label="Remove keyword">
-                      ×
-                    </button>
-                  </span>
-                ))}
+          <section className="rounded-[18px] border border-[#E8EBF0] bg-white p-5" aria-labelledby="post-settings">
+            <h2 id="post-settings" className="text-base font-bold text-[#00214F]">
+              Post settings
+            </h2>
+            <div className="mt-3 space-y-4">
+              <SearchMultiSelect label="Categories" selectedIds={selectedCategoryIds} onChange={(ids) => setSelectedCategoryIds(ids)} onSearch={searchCategories} allowCreate={!!id} onCreate={createCategory} />
+              <SearchMultiSelect label="Tags" selectedIds={selectedTagIds} onChange={(ids) => setSelectedTagIds(ids)} onSearch={searchTags} allowCreate={!!id} onCreate={createTag} />
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium">Cover image</span>
+                  <Button size="sm" variant="outline" onClick={() => setCoverPickerOpen(true)}>
+                    <ImageIcon className="mr-2 h-4 w-4" aria-hidden /> {coverImage ? "Change" : "Choose"}
+                  </Button>
+                </div>
+                {coverImage ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={resolveUrl(coverImage)} alt="Cover" className="mt-2 h-36 w-full rounded-xl object-cover" />
+                ) : (
+                  <p className="mt-2 text-xs text-[#5F6673]">No cover selected.</p>
+                )}
               </div>
-              <Input
-                value={keywordDraft}
-                onChange={(e) => setKeywordDraft(e.target.value)}
-                placeholder="Type a keyword and press Enter"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === ",") {
-                    e.preventDefault();
-                    addKeyword(keywordDraft);
-                  }
-                }}
-                onBlur={() => addKeyword(keywordDraft)}
-              />
             </div>
-          </div>
+          </section>
 
-          <SearchMultiSelect
-            label="Tags"
-            selectedIds={selectedTagIds}
-            onChange={(ids) => setSelectedTagIds(ids)}
-            onSearch={searchTags}
-            allowCreate={!!id}
-            onCreate={createTag}
-          />
-
-          <SearchMultiSelect
-            label="Categories"
-            selectedIds={selectedCategoryIds}
-            onChange={(ids) => setSelectedCategoryIds(ids)}
-            onSearch={searchCategories}
-            allowCreate={!!id}
-            onCreate={createCategory}
-          />
-        </div>
+          <section className="rounded-[18px] border border-[#E8EBF0] bg-white p-5" aria-labelledby="post-seo">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="post-seo" className="text-base font-bold text-[#00214F]">
+                Search appearance
+              </h2>
+              {seoFixes.length ? <StatusPill tone="red">Missing</StatusPill> : <StatusPill tone="blue">Complete</StatusPill>}
+            </div>
+            <div className="mt-3 space-y-3">
+              <div>
+                <Label htmlFor="post-seo-title">SEO title</Label>
+                <Input id="post-seo-title" value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} placeholder="Optional (defaults to title)" />
+              </div>
+              <div>
+                <Label htmlFor="post-seo-desc">Meta description</Label>
+                <Textarea id="post-seo-desc" value={seoDesc} onChange={(e) => setSeoDesc(e.target.value)} placeholder="Optional (defaults to excerpt)" className="min-h-[90px]" aria-describedby="post-seo-count" />
+                <p id="post-seo-count" className="mt-1 text-xs text-[#5F6673]">
+                  {seoDesc.trim().length} characters
+                </p>
+              </div>
+              <div>
+                <Label htmlFor="post-seo-kw">SEO keywords</Label>
+                <div className="mb-2 flex flex-wrap gap-2">
+                  {seoKeywordsArr.length === 0 && <span className="text-xs text-[#5F6673]">Type a keyword and press Enter.</span>}
+                  {seoKeywordsArr.map((k) => (
+                    <span key={k} className="inline-flex items-center gap-2 rounded-full bg-[#EAF3FE] px-3 py-1 text-xs text-[#00214F]">
+                      {k}
+                      <button type="button" onClick={() => removeKeyword(k)} className="text-[#5F6673] hover:text-[#1E1E1E]" aria-label={`Remove keyword ${k}`}>
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <Input
+                  id="post-seo-kw"
+                  value={keywordDraft}
+                  onChange={(e) => setKeywordDraft(e.target.value)}
+                  placeholder="Type a keyword and press Enter"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === ",") {
+                      e.preventDefault();
+                      addKeyword(keywordDraft);
+                    }
+                  }}
+                  onBlur={() => addKeyword(keywordDraft)}
+                />
+              </div>
+              {seoFixes.length ? (
+                <div className="rounded-xl bg-[#FFF3D6] p-3 text-xs text-[#8A5A00]">
+                  <ul className="list-disc space-y-1 pl-4">
+                    {seoFixes.map((x) => (
+                      <li key={x}>{x}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 font-semibold">
+                    {seoFixes.length} {seoFixes.length === 1 ? "fix" : "fixes"} left before this post is search-ready.
+                  </p>
+                </div>
+              ) : (
+                <p className="rounded-xl bg-[#E8F6EE] p-3 text-xs text-[#1D6B3E]">This post is search-ready.</p>
+              )}
+            </div>
+          </section>
+        </SideSticky>
       </div>
 
       <MediaPickerModal

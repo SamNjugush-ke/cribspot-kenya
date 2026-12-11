@@ -1,7 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import LayoutShell from "./layout-shell";
-import Script from "next/script";
+import { Inter } from "next/font/google";
+
+// D-28: Inter, self-hosted by next/font (downloaded at build time, served from this site).
+const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter" });
 
 const siteUrl = "https://cribspot.co.ke";
 const siteName = "CribSpot Kenya";
@@ -36,32 +39,20 @@ export const metadata: Metadata = {
   creator: "CribSpot Kenya",
   publisher: "CribSpot Kenya",
 
-  alternates: {
-    canonical: siteUrl,
-  },
-
+  // T-050 (R-M10): no site-wide canonical or og:url (they pointed every page at the home page);
+  // pages set their own. The default share image comes from app/opengraph-image.tsx.
   openGraph: {
     type: "website",
     locale: "en_KE",
-    url: siteUrl,
     siteName,
     title: defaultTitle,
     description: defaultDescription,
-    images: [
-      {
-        url: "/og-image.png",
-        width: 1200,
-        height: 630,
-        alt: "CribSpot Kenya - Find rental homes across Kenya",
-      },
-    ],
   },
 
   twitter: {
     card: "summary_large_image",
     title: defaultTitle,
     description: defaultDescription,
-    images: ["/og-image.png"],
   },
 
   robots: {
@@ -79,13 +70,14 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       { url: "/favicon.ico" },
-      { url: "/icon.png", type: "image/png" },
+      { url: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+      { url: "/favicon-192x192.png", type: "image/png", sizes: "192x192" },
     ],
     shortcut: "/favicon.ico",
-    apple: "/apple-touch-icon.png",
+    apple: { url: "/favicon-180x180.png", sizes: "180x180" },
   },
 
-  manifest: "/site.webmanifest",
+  manifest: "/manifest.json",
 
   category: "real estate",
 };
@@ -93,7 +85,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#0F766E",
+  themeColor: "#004AAD",
+  // W5 CF-5: the on-screen keyboard resizes the layout, so the message box stays above it.
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({
@@ -101,36 +95,10 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const gaId = process.env.NEXT_PUBLIC_GA_ID;
-
   return (
-    <html lang="en-KE">
-      <body className="min-h-screen flex flex-col">
-        {gaId ? (
-          <>
-            <Script
-              id="ga-src"
-              strategy="afterInteractive"
-              src={`https://www.googletagmanager.com/gtag/js?id=${gaId}`}
-            />
-            <Script id="ga-inline" strategy="afterInteractive">
-              {`
-                window.dataLayer = window.dataLayer || [];
-                function gtag(){dataLayer.push(arguments);}
-                window.gtag = gtag;
-                gtag('js', new Date());
-                gtag('config', '${gaId}');
-              `}
-            </Script>
-          </>
-        ) : null}
-
-        <Script
-          id="adsense-script"
-          strategy="afterInteractive"
-          src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6820149438274131"
-          crossOrigin="anonymous"
-        />
+    <html lang="en-KE" className={inter.variable}>
+      <body className="min-h-screen flex flex-col font-sans">
+        {/* W7-5 (T-124): Google Analytics loads only after the visitor accepts analytics (LayoutShell). */}
 
         <LayoutShell>{children}</LayoutShell>
       </body>
